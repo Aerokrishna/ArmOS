@@ -4,7 +4,7 @@ PLAN
 - create the simulation architecture with easy to use api flexible for single arm and dual arm
 - set up the libraries for forward, inverse kinematics pinnochio, pink
   
-STUDY how sim_cyro is setup and try to replicate it, you have to know what is happening inside
+STUDY how sim_armos is setup and try to replicate it, you have to know what is happening inside
 
 - once these things are stable proceed to do dls, qp ik solvers, interesting jacobian experiments, motion profiles etc
   
@@ -14,7 +14,7 @@ if you learn a concept i must be easy to write and test it
 
 What is the plan for this week?
 - spatial math finish
-- study sim cyro, everyday an hr or two must be spent in understanding the structure
+- study sim armos, everyday an hr or two must be spent in understanding the structure
   you have to learn to write good code which can only come from the pros
 - a flexible pipeline or atleast spawn the arm 
 - study multi limb ik whats happening inside 

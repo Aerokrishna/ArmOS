@@ -1,0 +1,318 @@
+#!/usr/bin/python3
+"""Cartesian admittance on top of crisp's cartesian_controller (impedance inner loop).
+
+Virtual model, per axis, in the robot base frame:
+    M * a = F_ext - K * (x_c - x_d) - D * v_c
+x_c / v_c are the admittance model's own pose and velocity (not the measured robot state).
+x_c is integrated (semi-implicit Euler, quaternion exponential for orientation) and
+published as target_pose for the inner controller. Only the axes in compliant_axes
+(default: z) see F_ext; the rest keep x_c fixed and are held by the inner impedance.
+
+Desired pose:
+  - nothing received on desired_pose within desired_timeout -> x_d = x_c, so the spring
+    vanishes and the arm is purely compliant (mass + damping).
+  - messages arriving -> x_d ramps from x_c toward the received pose at a limited rate, so
+    a new desired pose never causes a jump.
+
+External wrench: Franka's O_F_ext_hat_K is the force the ROBOT applies to the environment,
+so the force acting on the robot is its negative. A startup bias (robot untouched) is
+subtracted, then the wrench is low-pass filtered, dead-banded and saturated. The torque is
+about Franka's stiffness frame K; keep K and crisp's end_effector_frame at the same point
+(or account for the offset) for the rotational part to be consistent.
+"""
+
+import math
+import time
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PoseStamped, WrenchStamped
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+
+
+# ---------------------------------------------------------------- quaternion helpers (x,y,z,w)
+def quat_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.array([
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ])
+
+
+def quat_conj(q):
+    return np.array([-q[0], -q[1], -q[2], q[3]])
+
+
+def quat_exp(rotvec):
+    """Rotation vector -> unit quaternion."""
+    angle = float(np.linalg.norm(rotvec))
+    if angle < 1e-12:
+        return np.array([0.0, 0.0, 0.0, 1.0])
+    s = math.sin(angle / 2) / angle
+    return np.array([rotvec[0] * s, rotvec[1] * s, rotvec[2] * s, math.cos(angle / 2)])
+
+
+def quat_log(q):
+    """Unit quaternion -> rotation vector (shortest rotation)."""
+    if q[3] < 0:
+        q = -q
+    v = q[:3]
+    s = float(np.linalg.norm(v))
+    if s < 1e-12:
+        return np.zeros(3)
+    return v * (2 * math.atan2(s, q[3]) / s)
+
+
+def rot_error(q_a, q_b):
+    """Rotation vector of R_a * R_b^T, i.e. how far a is rotated from b, in the base frame."""
+    return quat_log(quat_mul(q_a, quat_conj(q_b)))
+
+
+def clip_norm(v, limit):
+    n = float(np.linalg.norm(v))
+    return v if n <= limit or n == 0.0 else v * (limit / n)
+
+
+def deadband(v, band):
+    """Shrink the vector magnitude by `band` (direction kept), zero inside the band."""
+    n = float(np.linalg.norm(v))
+    return np.zeros_like(v) if n <= band else v * ((n - band) / n)
+
+
+class AdmittanceControllerNode(Node):
+
+    def __init__(self):
+        super().__init__('admittance_controller')
+        p = self.declare_parameter
+        self.topic_current = p('topics.current_pose', 'current_pose').value
+        self.topic_wrench = p('topics.external_wrench',
+                              'franka_robot_state_broadcaster/external_wrench_in_base_frame').value
+        self.topic_desired = p('topics.desired_pose', 'admittance/desired_pose').value
+        self.topic_target = p('topics.target_pose', 'target_pose').value
+        self.base_frame = p('base_frame', 'base').value
+        self.rate = p('rate', 250.0).value
+
+        # [x, y, z, rx, ry, rz]
+        self.M = np.array(p('mass', [3.0, 3.0, 3.0, 0.2, 0.2, 0.2]).value)
+        self.K = np.array(p('stiffness', [150.0, 150.0, 150.0, 30.0, 30.0, 30.0]).value)
+        self.D = np.array(p('damping', [30.0, 30.0, 30.0, 2.0, 2.0, 2.0]).value)
+        # Axes that respond to the external wrench. On the others the admittance pose never
+        # moves, so the inner cartesian_controller impedance holds them.
+        self.compliant = np.array(
+            p('compliant_axes', [False, False, True, False, False, False]).value, dtype=float)
+
+        self.bias_samples = p('wrench.bias_samples', 250).value
+        self.wrench_alpha = p('wrench.filter_alpha', 0.2).value          # EMA weight of new sample
+        self.force_deadband, self.torque_deadband = p('wrench.deadband', [1.5, 0.2]).value
+        self.force_max, self.torque_max = p('wrench.max', [40.0, 5.0]).value
+        self.wrench_timeout = p('wrench.timeout', 0.1).value
+
+        self.max_lin_vel, self.max_ang_vel = p('limits.max_vel', [0.25, 1.0]).value
+        self.max_lin_acc, self.max_ang_acc = p('limits.max_acc', [2.0, 5.0]).value
+        self.ws_min = np.array(p('limits.workspace_min', [0.2, -0.6, 0.05]).value)
+        self.ws_max = np.array(p('limits.workspace_max', [0.85, 0.6, 0.9]).value)
+        # How far the admittance pose may lead the measured pose (stops wind-up in contact).
+        self.max_dev_pos, self.max_dev_rot = p('limits.max_deviation', [0.10, 0.5]).value
+
+        self.desired_timeout = p('desired.timeout', 0.5).value
+        self.desired_lin_rate, self.desired_ang_rate = p('desired.ramp_rate', [0.10, 0.5]).value
+
+        # measured state
+        self.meas_p = None
+        self.meas_q = None
+        # wrench
+        self.bias_buf = []
+        self.bias = None
+        self.wrench = np.zeros(6)
+        self.wrench_stamp = 0.0
+        # desired pose
+        self.des_msg_p = None
+        self.des_msg_q = None
+        self.des_stamp = -math.inf
+        self.desired_active = False
+        # admittance state
+        self.p_c = self.q_c = self.p_d = self.q_d = None
+        self.v_c = np.zeros(3)
+        self.w_c = np.zeros(3)
+        self.last_tick = None
+        self.wrench_stale_logged = False
+
+        self.create_subscription(PoseStamped, self.topic_current, self.on_pose,
+                                 qos_profile_sensor_data)
+        self.create_subscription(WrenchStamped, self.topic_wrench, self.on_wrench,
+                                 qos_profile_sensor_data)
+        self.create_subscription(PoseStamped, self.topic_desired, self.on_desired, 10)
+        self.pose_pub = self.create_publisher(PoseStamped, self.topic_target, 10)
+        self.create_timer(1.0 / self.rate, self.step)
+
+        self.get_logger().info(
+            f'waiting for {self.topic_current} and {self.topic_wrench}. '
+            'Do not touch the robot: estimating wrench bias.')
+
+    # ------------------------------------------------------------------ callbacks
+    def on_pose(self, msg):
+        p, o = msg.pose.position, msg.pose.orientation
+        self.meas_p = np.array([p.x, p.y, p.z])
+        self.meas_q = np.array([o.x, o.y, o.z, o.w])
+
+    def on_wrench(self, msg):
+        f, t = msg.wrench.force, msg.wrench.torque
+        raw = np.array([f.x, f.y, f.z, t.x, t.y, t.z])
+        if self.bias is None:
+            self.bias_buf.append(raw)
+            if len(self.bias_buf) >= self.bias_samples:
+                self.bias = np.mean(self.bias_buf, axis=0)
+                self.get_logger().info('wrench bias [' +
+                                       ', '.join(f'{b:+.2f}' for b in self.bias) + ']')
+            return
+        # Force ON the robot = -(Franka's estimate of the robot's force on the environment).
+        f_ext = -(raw - self.bias)
+        self.wrench = self.wrench_alpha * f_ext + (1 - self.wrench_alpha) * self.wrench
+        self.wrench_stamp = time.monotonic()
+
+    def on_desired(self, msg):
+        if msg.header.frame_id and msg.header.frame_id != self.base_frame:
+            self.get_logger().warn(
+                f"desired pose frame '{msg.header.frame_id}' != '{self.base_frame}', ignored",
+                throttle_duration_sec=2.0)
+            return
+        p, o = msg.pose.position, msg.pose.orientation
+        q = np.array([o.x, o.y, o.z, o.w])
+        self.des_msg_p = np.array([p.x, p.y, p.z])
+        self.des_msg_q = q / np.linalg.norm(q)
+        self.des_stamp = time.monotonic()
+
+    # ------------------------------------------------------------------ control loop
+    def step(self):
+        now = time.monotonic()
+        if self.p_c is None:
+            if self.meas_p is None or self.bias is None:
+                return
+            # Start exactly at the measured pose so the first command does not move the arm.
+            self.p_c, self.q_c = self.meas_p.copy(), self.meas_q.copy()
+            self.p_d, self.q_d = self.p_c.copy(), self.q_c.copy()
+            self.last_tick = now
+            self.get_logger().info('admittance running (pure compliance until a desired pose '
+                                   f'arrives on {self.topic_desired})')
+            self.publish()
+            return
+
+        nominal = 1.0 / self.rate
+        dt = min(max(now - self.last_tick, 0.5 * nominal), 3.0 * nominal)
+        self.last_tick = now
+
+        if now - self.wrench_stamp > self.wrench_timeout:
+            if not self.wrench_stale_logged:
+                self.get_logger().warn('external wrench stale: holding pose')
+                self.wrench_stale_logged = True
+            self.v_c[:] = 0.0
+            self.w_c[:] = 0.0
+            self.publish()
+            return
+        if self.wrench_stale_logged:
+            self.get_logger().info('external wrench back')
+
+            self.wrench_stale_logged = False
+
+        self.update_desired(now, dt)
+
+        F = clip_norm(deadband(self.wrench[:3] * self.compliant[:3], self.force_deadband),
+                      self.force_max)
+        T = clip_norm(deadband(self.wrench[3:] * self.compliant[3:], self.torque_deadband),
+                      self.torque_max)
+
+        # translation
+        e_p = self.p_c - self.p_d
+        a = (F - self.K[:3] * e_p - self.D[:3] * self.v_c) / self.M[:3]
+        self.v_c = clip_norm(self.v_c + clip_norm(a, self.max_lin_acc) * dt, self.max_lin_vel)
+        p_new = self.p_c + self.v_c * dt
+        p_clipped = np.clip(p_new, self.ws_min, self.ws_max)
+        self.v_c[p_clipped != p_new] = 0.0   # stop at the workspace wall
+        self.p_c = p_clipped
+
+        # rotation (base frame)
+        e_r = rot_error(self.q_c, self.q_d)
+        alpha = (T - self.K[3:] * e_r - self.D[3:] * self.w_c) / self.M[3:]
+        self.w_c = clip_norm(self.w_c + clip_norm(alpha, self.max_ang_acc) * dt, self.max_ang_vel)
+        self.q_c = quat_mul(quat_exp(self.w_c * dt), self.q_c)
+        self.q_c /= np.linalg.norm(self.q_c)
+
+        self.limit_deviation()
+        self.publish()
+
+    def update_desired(self, now, dt):
+        '''
+        - check whether someone is publishing desired pose
+        - if not desired pose, then it makes the error p-p_des = 0 
+        means the arm will just comply
+        - if a desired pose arrives then it ramps up the xd so that there is no jump
+        '''
+        active = self.des_msg_p is not None and now - self.des_stamp < self.desired_timeout
+        if active != self.desired_active:
+            self.desired_active = active
+            self.get_logger().info('desired pose ACTIVE: ramping toward it' if active else
+                                   'desired pose lost: pure compliance')
+        if not active:
+            # x_d follows x_c, so the spring term is zero and the arm just complies.
+            self.p_d, self.q_d = self.p_c.copy(), self.q_c.copy()
+            return
+        # Ramp x_d toward the received desired pose at a bounded rate (no jumps on switch).
+        self.p_d = self.p_d + clip_norm(self.des_msg_p - self.p_d, self.desired_lin_rate * dt)
+        r = clip_norm(rot_error(self.des_msg_q, self.q_d), self.desired_ang_rate * dt)
+        self.q_d = quat_mul(quat_exp(r), self.q_d)
+        self.q_d /= np.linalg.norm(self.q_d)
+
+    def limit_deviation(self):
+
+        """
+        to prevent the admittance target from running away from the current robot
+        integral wind up 
+        as it integrates its own state and it needs to sync with the current robot
+        pose, sometimes near singularity the robot may slow down 
+
+        """
+        if self.meas_p is None:
+            return
+        d = self.p_c - self.meas_p
+        n = float(np.linalg.norm(d))
+        if n > self.max_dev_pos:
+            u = d / n
+            self.p_c = self.meas_p + u * self.max_dev_pos
+            if self.v_c @ u > 0:   # drop the velocity component pushing further away
+                self.v_c -= (self.v_c @ u) * u
+        r = rot_error(self.q_c, self.meas_q)
+        a = float(np.linalg.norm(r))
+        if a > self.max_dev_rot:
+            u = r / a
+            self.q_c = quat_mul(quat_exp(u * self.max_dev_rot), self.meas_q)
+            if self.w_c @ u > 0:
+                self.w_c -= (self.w_c @ u) * u
+
+    def publish(self):
+        msg = PoseStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = self.base_frame
+        msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, self.p_c)
+        o = msg.pose.orientation
+        o.x, o.y, o.z, o.w = map(float, self.q_c)
+        self.pose_pub.publish(msg)
+
+
+def main():
+    rclpy.init()
+    node = AdmittanceControllerNode()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    node.destroy_node()
+    rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

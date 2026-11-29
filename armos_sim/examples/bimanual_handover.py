@@ -41,7 +41,7 @@ import numpy as np
 
 from armos_core.control.bimanual import MODES, BimanualCfg, BimanualSync
 from armos_core.math.se3 import make_T
-from armos_sim import ASSETS_DIR, ControlMode, CyRoSimulator, Telemetry
+from armos_sim import ASSETS_DIR, ControlMode, ArmosSimulator, Telemetry
 
 CONFIG = ASSETS_DIR / "franka_emika_panda" / "dual_franka_handover.yaml"
 ARMS = ("left", "right")
@@ -75,7 +75,7 @@ def parse_args():
 
 def main():
     args = parse_args()
-    sim = CyRoSimulator(config_path=CONFIG, realtime_factor=0.0 if args.headless else 1.0)
+    sim = ArmosSimulator(config_path=CONFIG, realtime_factor=0.0 if args.headless else 1.0)
     m, d = sim._mj.model, sim._mj.data
     cyl = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "cylinder")
     m.opt.noslip_iterations = args.noslip

@@ -32,7 +32,7 @@ gripper_open:   255.0
 stereo_left_yaw_motor:  null
 stereo_right_yaw_motor: null
 
-# Actuation of every arm (per arm: arms.<id>.actuation; CyRoSimulator(actuation=...) overrides):
+# Actuation of every arm (per arm: arms.<id>.actuation; ArmosSimulator(actuation=...) overrides):
 #   torque   – motors: JOINT_TORQUE, JOINT_IMPEDANCE, CARTESIAN_IMPEDANCE, CARTESIAN_ADMITTANCE
 #   position – servos: JOINT_POS, JOINT_VEL, JOINT_TORQUE, TASK_POSE, TASK_VEL
 actuation: torque

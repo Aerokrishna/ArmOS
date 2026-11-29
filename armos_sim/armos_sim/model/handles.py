@@ -1,4 +1,4 @@
-"""Resolve an `ArmConfig` into `armos_core.types.ArmHandles` (ids and slices, once at load)."""
+"""Resolve an `ArmConfig` into `armos_sim.types.ArmHandles` (ids and slices, once at load)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,7 @@ from typing import Optional, Sequence
 import mujoco
 import numpy as np
 
-from armos_core.types import ArmHandles
-
-from ..types import ArmConfig
+from ..types import ArmConfig, ArmHandles
 
 
 def _contiguous_slice(idx: Sequence[int], what: str) -> slice:

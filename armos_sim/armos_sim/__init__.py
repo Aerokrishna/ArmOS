@@ -3,9 +3,9 @@ armos_sim — MuJoCo simulation of robot arms for armos.
 
 Quick Start
 -----------
-    from armos_sim import CyRoSimulator, ControlMode, Telemetry
+    from armos_sim import ArmosSimulator, ControlMode, Telemetry
 
-    sim = CyRoSimulator(realtime_factor=0)      # default: FR3 + hand (fr3.yaml), torque actuation
+    sim = ArmosSimulator(realtime_factor=0)      # default: FR3 + hand (fr3.yaml), torque actuation
     sim.set_joint_pos("left", [0.0, -0.3, 0.0, -2.0, 0.0, 1.8, 0.8])   # JOINT_IMPEDANCE target
     sim.set_gripper("left", 0.5)                # 0=closed, 1=open
 
@@ -13,7 +13,7 @@ Quick Start
     for tick in range(1000):
         telem: Telemetry = sim.step()
 
-    sim = CyRoSimulator(actuation="position")   # same robot on position servos
+    sim = ArmosSimulator(actuation="position")   # same robot on position servos
     sim.set_mode("left", ControlMode.JOINT_POS)
 
 Control Modes
@@ -27,8 +27,8 @@ Control Modes
 
   Torque-actuated arms (`actuation: torque`; default in fr3.yaml and dual_franka.yaml):
     JOINT_TORQUE         – Torque + gravity/Coriolis compensation
-    JOINT_IMPEDANCE      – armos_core JointImpedance (target: set_joint_pos; active after load/reset)
-    CARTESIAN_IMPEDANCE  – armos_core CartesianImpedance (target: set_tcp_pose)
+    JOINT_IMPEDANCE      – armos_sim.control JointImpedance (target: set_joint_pos; active after load/reset)
+    CARTESIAN_IMPEDANCE  – armos_sim.control CartesianImpedance (target: set_tcp_pose)
     CARTESIAN_ADMITTANCE – HybridAdmittance -> CartesianImpedance (targets: set_admittance_target)
 
 Rates (YAML `physics`): torque laws every physics step (`timestep`); position modes, telemetry and
@@ -47,7 +47,7 @@ ASSETS_DIR: Path = Path(__file__).parent / "assets"
 
 __all__ = [
     "ASSETS_DIR",
-    "CyRoSimulator",
+    "ArmosSimulator",
     "ControlMode",
     "Telemetry",
     "ArmConfig",
@@ -56,11 +56,11 @@ __all__ = [
 
 
 def __getattr__(name):
-    # CyRoSimulator is imported on first use, so `import armos_sim.plant` (RL, tests) stays light:
+    # ArmosSimulator is imported on first use, so `import armos_sim.plant` (RL, tests) stays light:
     # no viewer, Pinocchio or Pink imports.
-    if name in ("CyRoSimulator", "TriArmSimulator"):
-        from .runtime.simulator import CyRoSimulator
-        return CyRoSimulator
+    if name in ("ArmosSimulator", "TriArmSimulator"):
+        from .runtime.simulator import ArmosSimulator
+        return ArmosSimulator
     raise AttributeError(f"module 'armos_sim' has no attribute {name!r}")
 
 

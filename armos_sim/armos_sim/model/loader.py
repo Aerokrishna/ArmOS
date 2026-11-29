@@ -84,7 +84,7 @@ class _RobotLoader:
 
         tree = ET.parse(scene_path)
         for include in tree.findall(".//include"):
-            if Path(include.get("file", "")).stem.startswith("CyRo"):
+            if Path(include.get("file", "")).stem.startswith("Armos"):
                 include.set("file", robot_xml_name)
                 break
 

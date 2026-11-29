@@ -1,0 +1,25 @@
+# Collision (reflex) thresholds sent to the robot once at startup by set_collision_behavior.py
+# (franka_hardware service service_server/set_full_collision_behavior, i.e. libfranka
+# Robot::setCollisionBehavior). Without this the robot keeps its low built-in defaults and
+# goes into a cartesian/joint reflex at ~15 N at the end effector.
+#
+#   lower_*  contact detection only (robot_state cartesian_contact / joint_contact), no fault
+#   upper_*  exceeding these triggers the reflex -> robot stops and needs error recovery
+#   *_acceleration  used while the robot accelerates, *_nominal otherwise
+#
+# Torques in Nm per joint (joint1..joint7). Forces as [Fx, Fy, Fz (N), Tx, Ty, Tz (Nm)].
+# Lists of numbers must be written as floats (0.0, not 0).
+
+/**/set_collision_behavior:
+  ros__parameters:
+    service: service_server/set_full_collision_behavior
+    service_timeout: 60.0                        # s, waiting for ros2_control_node to come up
+
+    lower_torque_thresholds_acceleration: [30.0, 30.0, 28.0, 26.0, 24.0, 22.0, 20.0]
+    upper_torque_thresholds_acceleration: [60.0, 60.0, 58.0, 56.0, 40.0, 38.0, 36.0]
+    lower_torque_thresholds_nominal: [30.0, 30.0, 28.0, 26.0, 24.0, 22.0, 20.0]
+    upper_torque_thresholds_nominal: [60.0, 60.0, 58.0, 56.0, 40.0, 38.0, 36.0]
+    lower_force_thresholds_acceleration: [30.0, 30.0, 30.0, 25.0, 25.0, 25.0]
+    upper_force_thresholds_acceleration: [60.0, 60.0, 60.0, 40.0, 40.0, 40.0]
+    lower_force_thresholds_nominal: [30.0, 30.0, 30.0, 25.0, 25.0, 25.0]
+    upper_force_thresholds_nominal: [60.0, 60.0, 60.0, 40.0, 40.0, 40.0]

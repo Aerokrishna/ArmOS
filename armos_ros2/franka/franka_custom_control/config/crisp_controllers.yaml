@@ -18,6 +18,8 @@
         type: crisp_controllers/CartesianController
       cartesian_admittance_controller:
         type: crisp_controllers/CartesianAdmittanceController
+      joint_velocity_controller:
+        type: franka_custom_control/JointVelocityController
 
   franka_robot_state_broadcaster:
     ros__parameters:
@@ -40,27 +42,31 @@
       end_effector_frame: fr3_link8
       base_frame: base
       task:
-        # xy stiff so sliding friction (~1-2 N) lags the target by ~1 mm, not ~3-4 mm.
-        k_pos_x: 1500.0
-        k_pos_y: 1500.0
-        k_pos_z: 500.0
-        k_rot_x: 30.0
-        k_rot_y: 30.0
-        k_rot_z: 30.0
-        d_pos_x: 80.0
-        d_pos_y: 80.0
-        d_pos_z: 30.0
-        d_rot_x: 2.0
-        d_rot_y: 2.0
-        d_rot_z: 2.0
+        # xy stiff so sliding friction (~1-2 N) lags the spiral target by < 0.5 mm (ring pitch 0.8 mm).
+        # z 1500: static error at the pick ~1 mm before the demo's settle correction; it is also the
+        # contact stiffness of the admittance node's force axis (M 2.5, D_force 100 -> ~4 Hz, damped).
+        # Damping ~0.6 of critical for ~3 kg apparent mass.
+        k_pos_x: 4000.0
+        k_pos_y: 4000.0
+        k_pos_z: 1500.0
+        k_rot_x: 60.0
+        k_rot_y: 60.0
+        k_rot_z: 60.0
+        d_pos_x: 130.0
+        d_pos_y: 130.0
+        d_pos_z: 80.0
+        d_rot_x: 3.0
+        d_rot_y: 3.0
+        d_rot_z: 3.0
       nullspace:
         stiffness: 2.0
       variable_stiffness:
         enabled: true
         topic: target_stiffness
+      # also clamps the task stiffness above
       variable_max_stiffness:
-        translational: 2000.0
-        rotational: 60.0
+        translational: 5000.0
+        rotational: 80.0
       use_friction: false
       use_coriolis_compensation: true
       use_local_jacobian: false
@@ -110,6 +116,14 @@
       limit_error: true
       limit_torques: true
 
+  # MOVE HOME in the control UI. franka_example_controllers/MoveToStartExampleController
+  # (declared, with its k/d gains, in franka_bringup/config/controllers.yaml): joint
+  # impedance along a synchronised joint trajectory, planned from the current q on
+  # activation, zero torque once there. Values are rad, joint1..joint7.
+  move_to_start_example_controller:
+    ros__parameters:
+      start_joint_configuration: [0.0, -0.785398, 0.0, -2.356194, 0.0, 1.570796, 0.785398]
+
   # Cartesian admittance with impedance outer loop. Only the required parameters are set;
   # everything else keeps the defaults from crisp_controllers'
   # src/cartesian_admittance_controller.yaml. The F/T input is read from ft_sensor_wrench.
@@ -118,3 +132,11 @@
       joints: [fr3_joint1, fr3_joint2, fr3_joint3, fr3_joint4, fr3_joint5, fr3_joint6, fr3_joint7]
       end_effector_frame: fr3_link8
       base_frame: base
+
+  # Joint velocity (franka_custom_control, not crisp). Commands: Float64MultiArray (7 rad/s) on
+  # /joint_velocity_controller/commands. Accel/jerk limited, decays to 0 after 0.5 s without commands.
+  # set_collision_behavior: false keeps config/collision_behavior.yaml in charge of the reflex thresholds.
+  joint_velocity_controller:
+    ros__parameters:
+      arm_id: fr3
+      set_collision_behavior: false

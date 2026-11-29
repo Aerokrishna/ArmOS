@@ -23,6 +23,13 @@
       speed: 0.1                                 # m/s, initial value of the speed box
       force: 20.0                                # N, initial value of the grasp force box
 
+    # MOVE HOME (Robot card): activates this controller, which moves in joint space to its
+    # start_joint_configuration (set in crisp_controllers.yaml), then re-activates the
+    # command controller that was active before.
+    home:
+      controller: move_to_start_example_controller
+      timeout: 30.0                              # s, give up and re-activate the previous one
+
     # Slider ranges. Positions double as the workspace box for jogging.
     ranges:
       position_min: [0.20, -0.50, 0.05]

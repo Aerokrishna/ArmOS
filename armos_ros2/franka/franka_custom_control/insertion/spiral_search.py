@@ -1,12 +1,11 @@
 #!/usr/bin/python3
-"""Compliant spiral peg-in-hole search, on top of armos_control's admittance_controller.
+"""Compliant spiral peg-in-hole search, on top of bimanual/admittance_controller.py.
 
 Real-robot port of the scripted spiral from the MuJoCo test bed (SpiralResidual in
 mujoco_rl_bed/projects/compliant_RL/terms.py), without the catch rule or RL residual.
 
 The admittance node runs the tool z axis as a force axis (control_mode [1, 1, 0, 1, 1, 1],
-TCP axes: the node's `axes` parameter must be tcp, the default), like the sim's force-controlled
-axial axis, and the rest as pose axes:
+TCP axes), like the sim's force-controlled axial axis, and the rest as pose axes:
     admittance/control_mode    UInt8MultiArray  axis mask, republished every cycle
     admittance/target_wrench   WrenchStamped    TCP frame (empty frame_id): force.z = +f
                                                 pushes along the tool axis (robot-on-env)
@@ -34,12 +33,10 @@ Phases:
               `retract` above the touchdown (failures, Ctrl+C)
 
 The node's force_target_timeout (1 s) also releases the push if this script dies.
-
-Timing uses the node's ROS clock: wall time on the robot, /clock in the armos sim (run the node with
-use_sim_time:=true there), so the same script works on both.
 """
 
 import math
+import time
 from collections import deque
 from dataclasses import dataclass
 
@@ -118,11 +115,6 @@ class Spiral:
         return r * math.cos(self.theta), r * math.sin(self.theta)
 
 
-def _now(node):
-    """ROS time [s]: wall time on the robot, sim time with use_sim_time."""
-    return node.get_clock().now().nanoseconds * 1e-9
-
-
 class _Io:
     """Subscriptions and publishers on the caller's node."""
 
@@ -144,15 +136,15 @@ class _Io:
         q, o = msg.pose.position, msg.pose.orientation
         self.pos = np.array([q.x, q.y, q.z])
         self.quat = np.array([o.x, o.y, o.z, o.w])
-        self.pose_stamp = _now(self.node)
+        self.pose_stamp = time.monotonic()
 
     def on_wrench(self, msg):
         f = msg.wrench.force
         self.force = np.array([f.x, f.y, f.z])   # TCP frame, robot on env: pressing > 0
-        self.wrench_stamp = _now(self.node)
+        self.wrench_stamp = time.monotonic()
 
     def fresh(self):
-        now = _now(self.node)
+        now = time.monotonic()
         return (now - self.pose_stamp < self.p.stale_timeout and
                 now - self.wrench_stamp < self.p.stale_timeout)
 
@@ -184,18 +176,17 @@ class _Io:
 
 
 def _spin_until(node, t_end):
-    """Spin until the node's ROS clock reaches t_end (short waits: sim time may run off wall time)."""
     while True:
-        left = t_end - _now(node)
+        left = t_end - time.monotonic()
         if left <= 0.0:
             return
-        rclpy.spin_once(node, timeout_sec=min(left, 0.01))
+        rclpy.spin_once(node, timeout_sec=left)
 
 
 def spiral_insert(node, p=None, center_xy=None):
     """Run approach -> spiral search -> insert. Blocks until done.
 
-    Start with the peg vertical, a few mm above the hole estimate, with the admittance controller
+    Start with the peg vertical, a few mm above the hole estimate, with admittance_controller.py
     running and tared (and nothing else publishing target_pose or the admittance topics).
 
     Args:
@@ -250,11 +241,11 @@ def _run(node, p, io, log, center_xy, state):
 
     # Pin the node's target to the current pose before touching the mode (its target may be
     # an older one), and take the force baseline while holding still.
-    t_end = _now(node) + 0.5
+    t_end = time.monotonic() + 0.5
     baseline = []
-    while _now(node) < t_end:
+    while time.monotonic() < t_end:
         io.send(POSE_MODE, pos0, quat0)
-        _spin_until(node, _now(node) + dt)
+        _spin_until(node, time.monotonic() + dt)
         baseline.append(io.force[2])
     f0 = float(np.mean(baseline[len(baseline) // 2:]))
     log.info(f'force baseline {f0:+.2f} N (subtracted)')
@@ -265,7 +256,7 @@ def _run(node, p, io, log, center_xy, state):
     phase, t_phase = 'APPROACH', 0.0
     z_drop = None
     hold_xy = c
-    t_next = _now(node)
+    t_next = time.monotonic()
     t_log = 0.0
     log.info(f'APPROACH: pushing {p.f_approach} N on z')
     while True:
@@ -277,7 +268,7 @@ def _run(node, p, io, log, center_xy, state):
         t_phase += dt
         z, f_down = io.pos[2], io.force[2] - f0
         z_touch = state['z_touch']
-        now = _now(node)
+        now = time.monotonic()
         z_hist.append((now, z))
         while now - z_hist[0][0] > p.v_window:
             z_hist.popleft()
@@ -336,9 +327,9 @@ def _end(node, p, io, log, state, lift):
     else:
         target = np.r_[xy, z]
         log.info('releasing the push, holding the pose')
-    t_end = _now(node) + p.t_end
-    while _now(node) < t_end:
+    t_end = time.monotonic() + p.t_end
+    while time.monotonic() < t_end:
         io.send(POSE_MODE, target, quat)
-        _spin_until(node, _now(node) + dt)
+        _spin_until(node, time.monotonic() + dt)
         if lift and io.pos is not None and io.pos[2] > target[2] - 0.002:
             break

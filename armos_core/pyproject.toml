@@ -12,9 +12,9 @@ requires-python = ">=3.10"
 authors = [{ name = "armos contributors" }]
 
 # Versions follow mujoco_rl_bed (see ../constraints.txt). No numpy upper bound: the
-# package must run on numpy 1.26 (ROS Humble env) and numpy 2.x (RL env).
+# package must run on numpy 1.26 (ROS Humble env) and numpy 2.x (RL env). No MuJoCo: the
+# MuJoCo-bound kinematics and torque laws live in armos_sim.
 dependencies = [
-    "mujoco>=3.10",
     "numpy>=1.24",
     "PyYAML>=6.0",
 ]

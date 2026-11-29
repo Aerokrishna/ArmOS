@@ -11,7 +11,8 @@ from controller_manager_msgs.srv import (
 )
 from geometry_msgs.msg import PoseStamped, WrenchStamped
 from PyQt5.QtCore import QObject, pyqtSignal
-from rcl_interfaces.srv import GetParameters, ListParameters
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, ListParameters, SetParameters
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
@@ -50,6 +51,8 @@ DEFAULTS = {
     'gripper.open_width': 0.08,
     'gripper.speed': 0.1,
     'gripper.force': 20.0,
+    'home.controller': 'move_to_start_example_controller',
+    'home.timeout': 30.0,
     'ranges.position_min': [0.20, -0.50, 0.05],
     'ranges.position_max': [0.80, 0.50, 0.80],
     'ranges.euler_center_deg': [180.0, 0.0, 0.0],
@@ -79,6 +82,7 @@ class BridgeSignals(QObject):
     switch_done = pyqtSignal(bool, str)
     params = pyqtSignal(str, dict)    # (tag, {param: value})
     log = pyqtSignal(str, str)        # (level, message)
+    home = pyqtSignal(str, object)    # ('active' | 'failed' | 'poll', (finished, q_goal) for poll)
 
 
 class RosBridge(Node):
@@ -109,6 +113,9 @@ class RosBridge(Node):
         self.cli_cm_params = self.create_client(ListParameters, f'{cm}/list_parameters')
         self.cli_cmd_params = self.create_client(
             GetParameters, f"{self.cfg['command_controller']}/get_parameters")
+        home = self.cfg['home.controller']
+        self.cli_home_get = self.create_client(GetParameters, f'{home}/get_parameters')
+        self.cli_home_set = self.create_client(SetParameters, f'{home}/set_parameters')
         self.recovery_client = None
         if ErrorRecovery is not None:
             self.recovery_client = ActionClient(
@@ -277,7 +284,7 @@ class RosBridge(Node):
         req.depth = 0
         self._call(self.cli_cm_params, req, on_result, 'list configured controllers')
 
-    def _switch(self, activate, deactivate, strict, label):
+    def _switch(self, activate, deactivate, strict, label, on_done=None):
         req = SwitchController.Request()
         req.activate_controllers = list(activate)
         req.deactivate_controllers = list(deactivate)
@@ -290,40 +297,53 @@ class RosBridge(Node):
             ok = bool(res and res.ok)
             self.sig.switch_done.emit(ok, label if ok else f'{label} FAILED')
             self.refresh_controllers()
+            if on_done:
+                on_done(ok)
         self._call(self.cli_switch, req, on_result, 'switch_controller')
 
-    def activate_exclusive(self, name):
+    def activate_exclusive(self, name, on_done=None):
         """Load/configure `name` if needed, then activate it while deactivating every other
-        controller that currently claims command interfaces (broadcasters are untouched)."""
+        controller that currently claims command interfaces (broadcasters are untouched).
+        on_done(ok, newly_activated) is called from the ROS thread when the switch is over."""
+
+        def fail(msg):
+            self.sig.switch_done.emit(False, msg)
+            if on_done:
+                on_done(False, False)
 
         def switch(ctrls):
             others = [c['name'] for c in ctrls
                       if c['state'] == 'active' and c['claimed'] and c['name'] != name]
             label = f'activated {name}' + (f' (deactivated {", ".join(others)})' if others else '')
-            self._switch([name], others, True, label)
+            self._switch([name], others, True, label,
+                         on_done and (lambda ok: on_done(ok, ok)))
 
         def configure(_=None):
             req = ConfigureController.Request(name=name)
             self._call(self.cli_configure, req,
                        lambda r: self.refresh_controllers(switch) if r and r.ok else
-                       self.sig.switch_done.emit(False, f'configure {name} FAILED'),
+                       fail(f'configure {name} FAILED'),
                        'configure_controller')
 
         def route(ctrls):
             known = {c['name']: c for c in ctrls}
             if name not in known:
                 self._call(self.cli_load, LoadController.Request(name=name),
-                           lambda r: configure() if r and r.ok else
-                           self.sig.switch_done.emit(False, f'load {name} FAILED'),
+                           lambda r: configure() if r and r.ok else fail(f'load {name} FAILED'),
                            'load_controller')
             elif known[name]['state'] == 'unconfigured':
                 configure()
             elif known[name]['state'] == 'active':
                 self.sig.switch_done.emit(True, f'{name} already active')
+                if on_done:
+                    on_done(True, False)
             else:
                 switch(ctrls)
 
         self.refresh_controllers(route)
+
+    def switch(self, activate, deactivate, label):
+        self._switch(activate, deactivate, True, label)
 
     def deactivate(self, names):
         self._switch([], names, False, f'deactivated {", ".join(names)}')
@@ -346,6 +366,36 @@ class RosBridge(Node):
             self.sig.params.emit('stiffness', vals)
         self._call(self.cli_cmd_params, GetParameters.Request(names=STIFFNESS_PARAMS),
                    on_result, f"read {self.cfg['command_controller']} stiffness")
+
+    # ------------------------------------------------------------------ home
+    def start_home(self):
+        """Activate home.controller (franka MoveToStartExampleController), which plans a joint
+        motion from the current q to its start_joint_configuration on activation. Emits
+        sig.home 'active' or 'failed'."""
+        name = self.cfg['home.controller']
+
+        def activate(_=None):
+            self.activate_exclusive(name, lambda ok, new: self.sig.home.emit(
+                'active' if ok and new else 'failed', None))
+
+        # process_finished latches true after a motion and is not reset on re-activation.
+        if not self.cli_home_set.service_is_ready():   # not loaded yet: starts out false
+            activate()
+            return
+        p = Parameter(name='process_finished',
+                      value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=False))
+        self._call(self.cli_home_set, SetParameters.Request(parameters=[p]), activate,
+                   f'reset {name} process_finished')
+
+    def poll_home(self):
+        """Emits sig.home 'poll' with (process_finished, start_joint_configuration)."""
+        def on_result(res):
+            if res is None or len(res.values) != 2:
+                return
+            done, goal = res.values
+            self.sig.home.emit('poll', (done.bool_value, np.array(goal.double_array_value)))
+        req = GetParameters.Request(names=['process_finished', 'start_joint_configuration'])
+        self._call(self.cli_home_get, req, on_result, f"read {self.cfg['home.controller']} state")
 
     def error_recovery(self):
         if self.recovery_client is None:

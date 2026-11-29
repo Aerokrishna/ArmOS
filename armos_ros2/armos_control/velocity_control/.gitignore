@@ -1,0 +1,3 @@
+# per-step logs of nullspace_experiment.py (~50 MB); regenerate with python nullspace_experiment.py
+results/runs.npz
+__pycache__/

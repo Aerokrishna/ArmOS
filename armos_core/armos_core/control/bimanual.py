@@ -387,3 +387,4 @@ class BimanualSync:
                 raise ValueError("non-finite pose")
             out.append((p.copy(), R.copy()))
         return out
+        

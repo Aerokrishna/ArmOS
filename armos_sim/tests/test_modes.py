@@ -1,4 +1,4 @@
-"""CyRoSimulator checks for Phase 2: actuation defaults, rates, mode validation, torque modes, divergence guard.
+"""ArmosSimulator checks for Phase 2: actuation defaults, rates, mode validation, torque modes, divergence guard.
 
 The torque-mode checks run on both torque configs (FR3 + hand, dual Panda), headless, with the YAML rates
 (physics 500 Hz, control tick 100 Hz, admittance outer loop 250 Hz).
@@ -12,7 +12,7 @@ import sys
 import numpy as np
 import pytest
 
-from armos_sim import ASSETS_DIR, ControlMode, CyRoSimulator
+from armos_sim import ASSETS_DIR, ControlMode, ArmosSimulator
 
 FR3 = ASSETS_DIR / "franka_fr3" / "fr3.yaml"
 DUAL = ASSETS_DIR / "franka_emika_panda" / "dual_franka.yaml"
@@ -20,14 +20,14 @@ PANDA = ASSETS_DIR / "franka_emika_panda" / "franka.yaml"
 TORQUE_CONFIGS = pytest.mark.parametrize("config", [FR3, DUAL], ids=["fr3", "dual_panda"])
 
 
-def run(sim: CyRoSimulator, seconds: float, hook=None) -> None:
+def run(sim: ArmosSimulator, seconds: float, hook=None) -> None:
     for _ in range(round(seconds / sim._dt)):
         if hook is not None:
             hook()
         sim.step()
 
 
-def tcp(sim: CyRoSimulator, arm: str) -> np.ndarray:
+def tcp(sim: ArmosSimulator, arm: str) -> np.ndarray:
     return sim.get_telemetry().tcp_pose[arm].copy()
 
 
@@ -41,19 +41,19 @@ def test_import_does_not_load_viewer_pinocchio_or_pink() -> None:
 
 
 def test_actuation_defaults_and_rates() -> None:
-    sim = CyRoSimulator(FR3, realtime_factor=0)
+    sim = ArmosSimulator(FR3, realtime_factor=0)
     assert sim.arm_config("left").actuation == "torque"
     assert sim._mj.model.opt.timestep == pytest.approx(0.002)
     assert sim._dt == pytest.approx(0.010)      # decimation.control = 5
     assert sim._adm_decimation == 2
-    dual = CyRoSimulator(DUAL, realtime_factor=0)
+    dual = ArmosSimulator(DUAL, realtime_factor=0)
     assert [dual.arm_config(a).actuation for a in dual.arm_ids] == ["torque", "torque"]
 
-    sim = CyRoSimulator(PANDA, realtime_factor=0)   # no actuation / physics in the YAML
+    sim = ArmosSimulator(PANDA, realtime_factor=0)   # no actuation / physics in the YAML
     assert sim.arm_config("left").actuation == "position"
     assert sim._dt == pytest.approx(2 * sim._mj.model.opt.timestep)
 
-    sim = CyRoSimulator(FR3, actuation="position", control_decimation=3, admittance_decimation=1,
+    sim = ArmosSimulator(FR3, actuation="position", control_decimation=3, admittance_decimation=1,
                         realtime_factor=0)
     assert sim.arm_config("left").actuation == "position"
     assert sim._dt == pytest.approx(0.006)
@@ -61,10 +61,10 @@ def test_actuation_defaults_and_rates() -> None:
 
 
 def test_modes_are_checked_against_actuation() -> None:
-    torque = CyRoSimulator(FR3, realtime_factor=0)
+    torque = ArmosSimulator(FR3, realtime_factor=0)
     with pytest.raises(ValueError):
         torque.set_mode("left", ControlMode.TASK_POSE)
-    position = CyRoSimulator(FR3, actuation="position", realtime_factor=0)
+    position = ArmosSimulator(FR3, actuation="position", realtime_factor=0)
     with pytest.raises(ValueError):
         position.set_mode("left", ControlMode.CARTESIAN_IMPEDANCE)
     with pytest.raises(ValueError):
@@ -73,7 +73,7 @@ def test_modes_are_checked_against_actuation() -> None:
 
 @TORQUE_CONFIGS
 def test_joint_impedance_holds_home_under_gravity(config) -> None:
-    sim = CyRoSimulator(config, realtime_factor=0)
+    sim = ArmosSimulator(config, realtime_factor=0)
     run(sim, 2.0)
     for arm in sim.arm_ids:
         assert sim.get_telemetry().control_mode[arm] == "JOINT_IMPEDANCE"
@@ -82,7 +82,7 @@ def test_joint_impedance_holds_home_under_gravity(config) -> None:
 
 @TORQUE_CONFIGS
 def test_cartesian_impedance_holds_and_reaches_a_pose(config) -> None:
-    sim = CyRoSimulator(config, realtime_factor=0)
+    sim = ArmosSimulator(config, realtime_factor=0)
     T0 = {arm: tcp(sim, arm) for arm in sim.arm_ids}
     for arm in sim.arm_ids:
         sim.set_tcp_pose(arm, T0[arm][:3, 3], T0[arm][:3, :3])
@@ -104,7 +104,7 @@ def test_cartesian_impedance_holds_and_reaches_a_pose(config) -> None:
 
 @TORQUE_CONFIGS
 def test_cartesian_admittance_complies_to_a_push(config) -> None:
-    sim = CyRoSimulator(config, realtime_factor=0)
+    sim = ArmosSimulator(config, realtime_factor=0)
     m, d = sim._mj.model, sim._mj.data
     for arm in sim.arm_ids:
         # y is a force axis with zero target wrench: the arm gives way to a push along y.
@@ -127,7 +127,7 @@ def test_cartesian_admittance_complies_to_a_push(config) -> None:
 
 @TORQUE_CONFIGS
 def test_divergence_restores_state_and_holds(config) -> None:
-    sim = CyRoSimulator(config, realtime_factor=0)
+    sim = ArmosSimulator(config, realtime_factor=0)
     d = sim._mj.data
     arm = sim.arm_ids[0]
     run(sim, 0.2)

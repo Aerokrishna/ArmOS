@@ -15,11 +15,16 @@
 #      fills in joint names and the end-effector frame, and hands the result to
 #      franka_bringup/franka.launch.py (robot_state_publisher, ros2_control_node,
 #      joint_state_broadcaster, franka_robot_state_broadcaster, gripper).
-#   3. Spawns pose_broadcaster ACTIVE and the crisp command controllers configured but
-#      INACTIVE (or activates start_controller). Activate one later from the UI or with
+#      joint_velocity_controller gets arm_id = robot_type.
+#   3. Spawns pose_broadcaster ACTIVE and the command controllers (crisp's, plus
+#      franka_custom_control's joint_velocity_controller) configured but INACTIVE (or
+#      activates start_controller). Activate one later from the UI or with
 #      `ros2 control switch_controllers --activate cartesian_controller`.
-#   4. ui:=true also starts franka_control_ui in the robot namespace.
-#   5. rviz:=true (or use_rviz in robot_config_file) starts RViz with config/
+#   4. Raises the collision (reflex) thresholds from config/collision_behavior.yaml via
+#      set_collision_behavior.py (real hardware only; collision_config:=none skips it).
+#      start_controller is activated only after that has run.
+#   5. ui:=true also starts franka_control_ui in the robot namespace.
+#   6. rviz:=true (or use_rviz in robot_config_file) starts RViz with config/
 #      franka_custom_control.rviz: robot model, all TF frames with names, the measured TCP,
 #      crisp's and the admittance node's target poses, and the admittance (TCP) wrench.
 ############################################################################
@@ -29,7 +34,9 @@ import tempfile
 
 import yaml
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction,
+                            RegisterEventHandler)
+from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -38,6 +45,9 @@ from launch_ros.substitutions import FindPackageShare
 CRISP_COMMAND_CONTROLLERS = ['cartesian_controller', 'gravity_compensation',
                              'joint_impedance_controller', 'cartesian_admittance_controller']
 CRISP_ALL = ['pose_broadcaster'] + CRISP_COMMAND_CONTROLLERS
+# franka_custom_control's own plugins (src/); arm_id is filled in from robot_type.
+OWN_COMMAND_CONTROLLERS = ['joint_velocity_controller']
+COMMAND_CONTROLLERS = CRISP_COMMAND_CONTROLLERS + OWN_COMMAND_CONTROLLERS
 
 
 class _MergingLoader(yaml.SafeLoader):
@@ -115,6 +125,8 @@ def launch_setup(context):
         params = merged['/**'][name]['ros__parameters']
         params['joints'] = joints
         params['end_effector_frame'] = ee_frame
+    for name in OWN_COMMAND_CONTROLLERS:
+        merged['/**'][name]['ros__parameters']['arm_id'] = robot_type
 
     tmp = tempfile.NamedTemporaryFile(
         'w', prefix='franka_custom_controllers_', suffix='.yaml', delete=False)
@@ -123,9 +135,9 @@ def launch_setup(context):
     print(f'[cartesian_control] controllers yaml: {tmp.name}  (end_effector_frame={ee_frame})')
 
     start = arg('start_controller')
-    if start and start not in CRISP_COMMAND_CONTROLLERS:
-        raise RuntimeError(f'start_controller must be one of {CRISP_COMMAND_CONTROLLERS}')
-    inactive = [c for c in CRISP_COMMAND_CONTROLLERS if c != start]
+    if start and start not in COMMAND_CONTROLLERS:
+        raise RuntimeError(f'start_controller must be one of {COMMAND_CONTROLLERS}')
+    inactive = [c for c in COMMAND_CONTROLLERS if c != start]
 
     def spawner(names, extra=()):
         return Node(
@@ -137,6 +149,19 @@ def launch_setup(context):
             # default 10 s service timeout (and each retry queues another configure).
             arguments=list(names) + ['--controller-manager-timeout', '60',
                                      '--service-call-timeout', '60', *extra],
+            output='screen',
+        )
+
+    collision_config = arg('collision_config')
+    if collision_config in ('', 'default'):
+        collision_config = os.path.join(own_share, 'config', 'collision_behavior.yaml')
+    set_collision = None
+    if use_fake_hardware != 'true' and collision_config.lower() != 'none':
+        set_collision = Node(
+            package='franka_custom_control',
+            executable='set_collision_behavior.py',
+            namespace=namespace,
+            parameters=[collision_config],
             output='screen',
         )
 
@@ -159,7 +184,13 @@ def launch_setup(context):
         spawner(['pose_broadcaster']),
         spawner(inactive, ['--inactive']),
     ]
-    if start:
+    if set_collision is not None:
+        nodes.append(set_collision)
+    if start and set_collision is not None:
+        # libfranka rejects setCollisionBehavior while a command controller is running.
+        nodes.append(RegisterEventHandler(OnProcessExit(
+            target_action=set_collision, on_exit=[spawner([start])])))
+    elif start:
         nodes.append(spawner([start]))
 
     if arg('ui').lower() == 'true':
@@ -208,6 +239,10 @@ def generate_launch_description():
         DeclareLaunchArgument('start_controller', default_value='',
                               description='Command controller to activate at startup '
                                           '(empty: all stay inactive).'),
+        DeclareLaunchArgument('collision_config', default_value='default',
+                              description='Collision threshold params for set_collision_behavior '
+                                          '(default: config/collision_behavior.yaml; none: '
+                                          'keep the robot defaults). Skipped with fake hardware.'),
         DeclareLaunchArgument('ui', default_value='false',
                               description='Launch the franka_control_ui node.'),
         DeclareLaunchArgument('rviz', default_value='',

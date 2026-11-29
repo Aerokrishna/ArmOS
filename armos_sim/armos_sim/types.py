@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional, Protocol, runtime_checkable
 
 import numpy as np
+
+if TYPE_CHECKING:
+    import mujoco
 
 
 class ControlMode(Enum):
@@ -21,8 +24,8 @@ class ControlMode(Enum):
     JOINT_TORQUE = auto()  # raw torque + gravity compensation
     TASK_POSE = auto()  # 6-D Cartesian target (SE3) — needs Pink + Pinocchio
     TASK_VEL = auto()  # Cartesian twist — needs Pinocchio
-    JOINT_IMPEDANCE = auto()  # armos_core JointImpedance (torque actuation)
-    CARTESIAN_IMPEDANCE = auto()  # armos_core CartesianImpedance (torque actuation)
+    JOINT_IMPEDANCE = auto()  # armos_sim.control JointImpedance (torque actuation)
+    CARTESIAN_IMPEDANCE = auto()  # armos_sim.control CartesianImpedance (torque actuation)
     CARTESIAN_ADMITTANCE = auto()  # HybridAdmittance -> virtual pose -> CartesianImpedance (torque actuation)
 
 
@@ -146,7 +149,7 @@ class _TaskCmd:
 # Client-side UDP / JSON parsing (do not add to this module)
 # ---------------------------------------------------------------------------
 #
-# Telemetry datagrams are UTF-8 JSON objects broadcast by sim_cyro.udp_interface.
+# Telemetry datagrams are UTF-8 JSON objects broadcast by sim_armos.udp_interface.
 # Consumers outside the simulator should deserialize in their own package.
 #
 # In project_lam_dev, use:
@@ -162,7 +165,7 @@ class _TaskCmd:
 #
 # import numpy as np
 #
-# from your_app.types import Telemetry  # mirror of sim_cyro.types.Telemetry
+# from your_app.types import Telemetry  # mirror of sim_armos.types.Telemetry
 #
 #
 # def _array_dict(values: Mapping[str, Any] | None) -> Dict[str, np.ndarray]:
@@ -205,3 +208,92 @@ class _TaskCmd:
 #         gripper_joints=_array_dict(msg.get("gripper_joints")),
 #     )
 # ```
+
+
+# ---------------------------------------------------------------- plant interface
+# Moved from armos_core.types: MuJoCo ids and the MjModel/MjData plant the torque laws read.
+
+@dataclass(frozen=True)
+class ArmHandles:
+    """Ids and index ranges of one arm, resolved once from a compiled MuJoCo model.
+
+    Field names follow `mujoco_rl_bed.sim.scene.SceneHandles`, so either record can drive
+    `MujocoArm` and the controllers.
+
+    Attributes:
+        arm_joint_names: Arm joint names in kinematic order, length n_arm.
+        n_arm: Number of arm joints.
+        arm_qpos: Contiguous slice of `data.qpos` for the arm.
+        arm_dof: Contiguous slice of `data.qvel` / `qfrc_*` / Jacobian columns for the arm.
+        arm_ctrl: Contiguous slice of `data.ctrl` for the arm actuators.
+        torque_limits: Per-joint torque limits [Nm], shape (n_arm,).
+        q_home: Home configuration [rad], shape (n_arm,).
+        tcp_site_id: Site id of the TCP (the pose the Cartesian laws control).
+        ee_body_id: Body id carrying the TCP site.
+        ft_site_id: Site id of the F/T sensor frame, or -1.
+        ft_force: Slice of `data.sensordata` with the force (site frame) [N], or None.
+        ft_torque: Slice of `data.sensordata` with the torque (site frame) [Nm], or None.
+        joint_ids: Name -> id for every named joint.
+        gripper_act_id: Gripper actuator id, or -1.
+        gripper_ctrlrange: Gripper ctrl range (lo, hi), shape (2,).
+    """
+
+    arm_joint_names: tuple[str, ...]
+    n_arm: int
+    arm_qpos: slice
+    arm_dof: slice
+    arm_ctrl: slice
+    torque_limits: np.ndarray
+    q_home: np.ndarray
+    tcp_site_id: int
+    ee_body_id: int = -1
+    ft_site_id: int = -1
+    ft_force: slice | None = None
+    ft_torque: slice | None = None
+    joint_ids: dict[str, int] = field(default_factory=dict)
+    gripper_act_id: int = -1
+    gripper_ctrlrange: np.ndarray = field(default_factory=lambda: np.zeros(2))
+
+
+@runtime_checkable
+class PlantView(Protocol):
+    """What the torque laws in `armos_sim.control` read from a plant.
+
+    Implemented by `armos_sim.kinematics.MujocoArm` (and so by `ArmPlant`) and by
+    `mujoco_rl_bed`'s `FrankaPlant`. Arrays are views or plant-owned buffers: copy them to keep a
+    snapshot. Positions and orientations are in the world frame.
+    """
+
+    model: "mujoco.MjModel"
+    data: "mujoco.MjData"
+    h: ArmHandles
+    n: int
+
+    @property
+    def q(self) -> np.ndarray: ...
+
+    @property
+    def qd(self) -> np.ndarray: ...
+
+    @property
+    def ee_pos(self) -> np.ndarray: ...
+
+    @property
+    def ee_rot(self) -> np.ndarray: ...
+
+    @property
+    def qfrc_bias(self) -> np.ndarray: ...
+
+    @property
+    def torque_limits(self) -> np.ndarray: ...
+
+    @property
+    def dt(self) -> float: ...
+
+    def ee_quat(self) -> np.ndarray: ...
+
+    def jacobian(self) -> np.ndarray: ...
+
+    def ee_vel(self, J: np.ndarray | None = None) -> np.ndarray: ...
+
+    def wrist_wrench(self, world_frame: bool = False) -> np.ndarray: ...

@@ -17,14 +17,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _import_pinocchio_arm():
-    """`PinocchioArm`, or None when Pinocchio is not usable (imported on first use, not with armos_sim)."""
+def _import_pinocchio_builder():
+    """`pinocchio_arm_from_mjcf`, or None when Pinocchio is not usable (imported on first use, not
+    with armos_sim)."""
     try:
-        from armos_core.kinematics.pinocchio_arm import PinocchioArm
+        from ..kinematics.pinocchio_mjcf import pinocchio_arm_from_mjcf
     except Exception as exc:  # ImportError, or a numpy ABI mismatch (ROS pinocchio under numpy 2)
         logger.info("Pinocchio unavailable (%s): MuJoCo kinematics fallback.", exc)
         return None
-    return PinocchioArm
+    return pinocchio_arm_from_mjcf
 
 
 class _PinocchioSync:
@@ -49,13 +50,13 @@ class _PinocchioSync:
         self._qdot: Dict[str, np.ndarray] = {}
         self._stale: set = set()
 
-        PinocchioArm = _import_pinocchio_arm()
-        self.available = PinocchioArm is not None
+        build_arm = _import_pinocchio_builder()
+        self.available = build_arm is not None
         for arm_id, cfg in arm_configs.items():
             self._q[arm_id] = np.zeros(cfg.ndof)
             self._qdot[arm_id] = np.zeros(cfg.ndof)
             if self.available:
-                arm = PinocchioArm.from_mjcf(
+                arm = build_arm(
                     mj.model, cfg.start_body, cfg.joint_names, cfg.ee_site,
                     cfg.q_lo, cfg.q_hi, frame_name=f"{arm_id}_ee", model_name=arm_id,
                 )

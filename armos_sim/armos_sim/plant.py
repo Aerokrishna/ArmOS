@@ -1,7 +1,7 @@
 """ArmPlant: torque-level interface to one arm, the fast core used by torque modes and RL.
 
 Source: `mujoco_rl_bed.sim.plant.FrankaPlant` (actuation, `control_step`, `reset`). The state and
-kinematics accessors come from `armos_core.kinematics.MujocoArm`, which this class extends, so the
+kinematics accessors come from `armos_sim.kinematics.MujocoArm`, which this class extends, so the
 per-tick path performs no numpy allocation and no name lookups.
 
 Several arms can share one MjModel/MjData: build one `ArmPlant` per arm with the same `data`
@@ -17,11 +17,9 @@ from typing import Callable, Dict, Optional
 import mujoco
 import numpy as np
 
-from armos_core.kinematics.mujoco_kin import MujocoArm
-from armos_core.types import ArmHandles
-
+from .kinematics.mujoco_arm import MujocoArm
 from .model.handles import build_handles
-from .types import ArmConfig
+from .types import ArmConfig, ArmHandles
 
 
 class ArmPlant(MujocoArm):

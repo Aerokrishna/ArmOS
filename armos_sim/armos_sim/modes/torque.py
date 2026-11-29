@@ -1,6 +1,6 @@
 """Per-arm controller for torque-actuated arms.
 
-Modes (all laws from armos_core):
+Modes (torque laws from armos_sim.control, outer loops from armos_core.control):
     JOINT_TORQUE          tau = commanded torque + qfrc_bias
     JOINT_IMPEDANCE       JointImpedance, target from set_joint_pos
     CARTESIAN_IMPEDANCE   CartesianImpedance, target from set_tcp_pose / set_flange_pose
@@ -26,16 +26,15 @@ import mujoco
 import numpy as np
 
 from armos_core.control import (
-    CartesianImpedanceCfg,
     HybridAdmittance,
     HybridAdmittanceCfg,
-    JointImpedanceCfg,
     WrenchCompensator,
     WrenchCompensatorCfg,
 )
 from armos_core.math.se3 import inv_T, make_T
 from armos_core.math.so3 import quat_to_rot, rot_to_quat
 
+from ..control import CartesianImpedanceCfg, JointImpedanceCfg
 from ..plant import ArmPlant
 from ..types import TORQUE_MODES, ArmConfig, ControlMode
 

@@ -2,6 +2,7 @@
 
 import time
 
+import numpy as np
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QColor, QKeySequence
 from PyQt5.QtWidgets import (
@@ -40,6 +41,9 @@ class MainWindow(QMainWindow):
         self.estop_latched = False
         self.controllers = []
         self.configured = []
+        self.homing = None       # None, 'starting', 'aborting' (abort while starting), 'moving'
+        self.home_prev = []      # command controllers to re-activate after the home move
+        self.home_t0 = 0.0
 
         self.setWindowTitle('Franka Control Deck')
         self.resize(1680, 980)
@@ -71,6 +75,7 @@ class MainWindow(QMainWindow):
         bridge.sig.configured.connect(self._on_configured)
         bridge.sig.switch_done.connect(self._on_switch_done)
         bridge.sig.params.connect(self.command.on_params)
+        bridge.sig.home.connect(self._on_home)
 
         QShortcut(QKeySequence(Qt.Key_Escape), self, self.trigger_estop,
                   context=Qt.ApplicationShortcut)
@@ -86,6 +91,8 @@ class MainWindow(QMainWindow):
         self.ctrl_timer = QTimer(self)
         self.ctrl_timer.timeout.connect(self.bridge.refresh_controllers)
         self.ctrl_timer.start(2000)
+        self.home_timer = QTimer(self)
+        self.home_timer.timeout.connect(self._home_tick)
         QTimer.singleShot(500, self._refresh_all_controllers)
 
         self.log('info', f'UI node {bridge.get_namespace().rstrip("/")}/{bridge.get_name()} up. '
@@ -179,6 +186,16 @@ class MainWindow(QMainWindow):
         rec.setToolTip(f"franka_msgs/ErrorRecovery on {self.cfg['error_recovery_action']}")
         rec.clicked.connect(self.bridge.error_recovery)
         robot.body.addWidget(rec)
+        self.btn_home = QPushButton('⌂  MOVE HOME')
+        self.btn_home.setToolTip(
+            f"Joint-space move to the home pose with {self.cfg['home.controller']} "
+            '(its start_joint_configuration), then re-activate the previous command '
+            'controller. Independent of ENABLE.')
+        self.btn_home.clicked.connect(self._on_home_clicked)
+        robot.body.addWidget(self.btn_home)
+        self.home_status = QLabel('home: idle')
+        self.home_status.setObjectName('valueSmall')
+        robot.body.addWidget(self.home_status)
         lay.addWidget(robot)
         lay.addWidget(self._build_gripper_card())
 
@@ -360,6 +377,8 @@ class MainWindow(QMainWindow):
         # Safety actions first; logging and styling can never be allowed to block them.
         if self.bridge.enabled:
             self.command.hold_current_pose()
+        if self.homing:
+            self._end_home('E-STOP', restore=False)   # stage 2 deactivates the home controller
 
         def stage2():
             self.bridge.deactivate_command_controllers()
@@ -439,6 +458,85 @@ class MainWindow(QMainWindow):
             return
         self.log('info', f'activating {name} ...')
         self.bridge.activate_exclusive(name)
+
+    # ================================================================== home
+    def _on_home_clicked(self):
+        if self.homing == 'starting':
+            self.homing = 'aborting'   # finished in _on_home once the activation is through
+            self.home_status.setText('home: aborting ...')
+            return
+        if self.homing == 'moving':
+            self._end_home('aborted')
+            return
+        if self.homing:
+            return
+        if self.estop_latched:
+            self.log('error', 'home refused: E-STOP is latched')
+            return
+        name = self.cfg['home.controller']
+        prev = [c['name'] for c in self.controllers
+                if c['state'] == 'active' and c['claimed'] and c['name'] != name]
+        text = (f'Move the arm to the home joint pose with {name}?\n\n'
+                'The arm moves in joint space: make sure the path is clear.')
+        if prev:
+            text += f"\n\nDeactivates {', '.join(prev)} and re-activates it once home."
+        if QMessageBox.question(self, 'Move home', text) != QMessageBox.Yes:
+            return
+        if self.btn_enable.isChecked():
+            # A target published now would be applied by the re-activated controller.
+            self.btn_enable.setChecked(False)
+        self.home_prev = prev
+        self.homing = 'starting'
+        self.btn_home.setText('■  ABORT HOME')
+        self.home_status.setText(f'home: activating {name} ...')
+        self.log('info', f'moving home with {name} ...')
+        self.bridge.start_home()
+
+    def _on_home(self, event, payload):
+        if event == 'active' and self.estop_latched:
+            # The activation landed after an E-STOP: take the arm away from it again.
+            self.bridge.deactivate([self.cfg['home.controller']])
+            return
+        if event == 'failed':
+            if self.homing in ('starting', 'aborting'):
+                self._end_home(f"could not activate {self.cfg['home.controller']}", restore=False)
+        elif event == 'active':
+            if self.homing == 'aborting':
+                self._end_home('aborted')
+            elif self.homing == 'starting':
+                self.homing = 'moving'
+                self.home_t0 = time.monotonic()
+                self.home_timer.start(200)
+        elif event == 'poll' and self.homing == 'moving':
+            finished, q_goal = payload
+            q = self.state.latest()['q']
+            err = ''
+            if q is not None and len(q_goal) == len(q):
+                err = f'  max joint error {np.degrees(np.max(np.abs(q_goal - q))):.1f}°'
+            self.home_status.setText(f'home: moving {time.monotonic() - self.home_t0:4.1f} s{err}')
+            if finished:
+                self._end_home('reached' + err, ok=True)
+
+    def _home_tick(self):
+        if time.monotonic() - self.home_t0 > self.cfg['home.timeout']:
+            self._end_home(f"timeout after {self.cfg['home.timeout']:.0f} s")
+        else:
+            self.bridge.poll_home()
+
+    def _end_home(self, reason, ok=False, restore=True):
+        """Stop tracking the home move. With restore, hand the arm back to the command
+        controllers that were active before (they hold the pose they activate at), or to none:
+        the home controller sends zero torque once its motion is finished."""
+        self.home_timer.stop()
+        self.homing = None
+        self.btn_home.setText('⌂  MOVE HOME')
+        self.home_status.setText(f'home: {reason}')
+        self.log('ok' if ok else 'warn', f'home: {reason}')
+        if restore:
+            name = self.cfg['home.controller']
+            label = (f"re-activated {', '.join(self.home_prev)}" if self.home_prev
+                     else f'deactivated {name}')
+            self.bridge.switch(self.home_prev, [name], label)
 
     def _deactivate_selected(self):
         name = self.combo.currentData()

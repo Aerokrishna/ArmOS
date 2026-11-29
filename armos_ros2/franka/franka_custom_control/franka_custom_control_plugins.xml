@@ -1,0 +1,10 @@
+<library path="franka_custom_control_controllers">
+  <class name="franka_custom_control/JointVelocityController"
+         type="franka_custom_control::JointVelocityController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>
+      Joint velocity controller (topic ~/commands, Float64MultiArray) with accel/jerk limiting
+      and a command watchdog. Ported from iitgn_controllers.
+    </description>
+  </class>
+</library>

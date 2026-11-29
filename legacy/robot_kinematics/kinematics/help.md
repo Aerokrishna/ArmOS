@@ -27,5 +27,5 @@ At office
 - get the plotter script and spatial math script
 
 
-- sim_cyro replication on saturday (be able to spawn flexiv or franka arms and control it)
+- sim_armos replication on saturday (be able to spawn flexiv or franka arms and control it)
 - finish the kinematics little bit and the plotter

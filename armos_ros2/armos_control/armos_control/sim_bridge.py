@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-ArmosBridge — ROS2 <-> CyRoSimulator bridge, following the same architecture
-as UDPInterface (sim_cyro/udp_interface.py):
+ArmosBridge — ROS2 <-> ArmosSimulator bridge, following the same architecture
+as UDPInterface (sim_armos/udp_interface.py):
 
   - Main thread   : sim.run(headless=False) -> owns physics + MuJoCo viewer.
   - Background    : rclpy.spin(node)         -> owns ROS2 I/O (like _cmd_loop).
@@ -13,7 +13,7 @@ Per-arm topics/services; arm identity is inferred from endpoint name
 (e.g. /armos/<arm_id>/joint_control), not from a message field.
 
 Mode model:
-  1. The per-message `mode` field selects the concrete CyRoSimulator
+  1. The per-message `mode` field selects the concrete ArmosSimulator
       ControlMode, same mapping UDPInterface._dispatch uses.
   2. Per arm, set_mode is called only when the requested ControlMode changes
       (including the first received command), then retained until changed.
@@ -79,9 +79,9 @@ from armos_interfaces.msg import ArmosCartControl, ArmosJointControl, ArmosTelem
 from armos_interfaces.srv import ArmosSetGripper
 
 from armos_core.math.so3 import euler_xyz_to_rot, quat_normalize, quat_to_rot, rot_to_euler_xyz, rot_to_quat
-from armos_sim import ASSETS_DIR, ControlMode, CyRoSimulator, Telemetry
+from armos_sim import ASSETS_DIR, ControlMode, ArmosSimulator, Telemetry
 
-# ASSUMPTION: ControlMode members match sim_cyro.types usage seen in
+# ASSUMPTION: ControlMode members match sim_armos.types usage seen in
 # udp_interface.py (JOINT_POS, JOINT_VEL, JOINT_TORQUE, TASK_POSE, TASK_VEL).
 _JOINT_SUBMODE = {
     0: ControlMode.JOINT_POS,
@@ -111,7 +111,7 @@ def _stamp(t: float) -> Time:
 
 
 class ArmosBridge(Node):
-    def __init__(self, sim: CyRoSimulator, **kwargs):
+    def __init__(self, sim: ArmosSimulator, **kwargs):
         super().__init__("armos_bridge", **kwargs)
         self._sim = sim
         self._active_mode = {arm_id: None for arm_id in sim.arm_ids}
@@ -498,7 +498,7 @@ def main():
 
     config_path = _resolve_config_path(str(config_name))
     runtime_config = _resolve_runtime_config(config_path, friction)
-    sim = CyRoSimulator(config_path=runtime_config)
+    sim = ArmosSimulator(config_path=runtime_config)
     node = ArmosBridge(sim)
 
     spin_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)

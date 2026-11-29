@@ -116,11 +116,11 @@ under `/usr/bin/python3` and writes system-python shebangs into the entry script
 - `dqn` is not touched.
 
 **0.5 Rename the sim module `sim` → `armos_sim`.**
-- Move `armos_sim/sim/` → `armos_sim/armos_sim/`. Update `pyproject.toml`: name `armos-sim`, packages include, dependencies/extras per *Dependencies*, drop the "CyRo tri-arm" wording.
-- Remove the `sys.path` hack in `__init__.py` and fix its stale `sim_cyro` docstring.
-- Rewrite imports `from sim.` → `from armos_sim.` in `armos_ros_sim.py`, `test_cartesian_admittance.py`, the demos and `examples/`. Fix or delete the stale `sim_cyro` import in `examples/dual_arm_task_pose.py`.
+- Move `armos_sim/sim/` → `armos_sim/armos_sim/`. Update `pyproject.toml`: name `armos-sim`, packages include, dependencies/extras per *Dependencies*, drop the "Armos tri-arm" wording.
+- Remove the `sys.path` hack in `__init__.py` and fix its stale `sim_armos` docstring.
+- Rewrite imports `from sim.` → `from armos_sim.` in `armos_ros_sim.py`, `test_cartesian_admittance.py`, the demos and `examples/`. Fix or delete the stale `sim_armos` import in `examples/dual_arm_task_pose.py`.
 - Move `assets/` inside the package so `importlib.resources` finds the models.
-- Fix the missing default config in `CyRoSimulator` (`config_cyro_audi.yaml`) to point to `fr3.yaml`.
+- Fix the missing default config in `ArmosSimulator` (`config_armos_audi.yaml`) to point to `fr3.yaml`.
 
 **0.6 FR3 model.**
 - Copy Menagerie `franka_fr3` (Apache-2.0, LICENSE included) from `~/Active-Perception/robot_descriptions/franka_fr3` → `armos_sim/assets/franka_fr3/`.

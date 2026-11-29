@@ -27,6 +27,7 @@ setup(
         "console_scripts": [
             "armos_ros_sim = armos_control.sim_bridge:main",
             "admittance_controller = armos_control.admittance:main",
+            "dls_ik = velocity_control.dls_ik:main",
         ],
     },
 )

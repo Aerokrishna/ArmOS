@@ -1,0 +1,335 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\diag}{diag}
+\newcommand{\yes}{$\checkmark$}
+\newcommand{\no}{--}
+
+\title{Forceful Bimanual Manipulation through Kinematic and Grasp Redundancy:\\
+Research Proposal towards RSS 2027}
+\author{(Author)}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent This note proposes a force-domain extension of Das \emph{et al.}\ \cite{das2026}. We first summarise
+what that paper solves and how. We then state the proposed claim. For a torque-limited dual-arm robot that
+pushes on the environment through a held object, the internal wrench (the null space of the grasp matrix) and the
+arm posture (the kinematic null space) are two allocators of the same joint-torque budget. Optimising them jointly
+against a torque- and friction-constrained \emph{wrench margin} increases the maximum force the system can sustain,
+and the margin predicts the measured limit. We position the claim against the closest prior work, list
+applications, and set out the experiments that decide whether the claim is strong enough for RSS.
+\end{abstract}
+
+%=====================================================================================================
+\section{The primary paper: what it solves and how}\label{sec:das}
+
+\paragraph{Problem.} When two redundant arms rigidly hold one object, many joint configurations realise the same
+object pose (Fig.~1 of \cite{das2026}). Das \emph{et al.}\ ask how this redundancy should be used to improve
+task-relevant dexterity or force capability \emph{without disturbing the commanded object motion}. They focus on the
+case where the dominant external load acts in a different direction from the commanded motion.
+
+\paragraph{Method.} Grasp compatibility $J_H\dot{\vect\phi}=G^\top\dot{\vect q}$ links joint velocities
+$\dot{\vect\phi}\in\mathbb R^N$ to the object twist $\dot{\vect q}\in\mathbb R^m$ through the hand Jacobian $J_H$ and
+grasp matrix $G$. A least-squares solution gives an object-velocity map $\dot{\vect q}=A\dot{\vect\phi}$. Redundancy
+is resolved by closed-loop inverse kinematics with gradient projection:
+\begin{equation}
+  \vect\phi_{k+1}=\vect\phi_k+A^\dagger(\dot{\vect q}_d+K_p\vect e)\Delta t
+  +(I-J_H^\dagger J_H)\,\Lambda\,\nabla_{\vect\phi}W\,\Delta t .
+\end{equation}
+Three scalar objectives $W$ are compared:
+\begin{itemize}
+  \item velocity manipulability $\sqrt{\det(AA^\top)}$;
+  \item force manipulability $\sqrt{\det((AA^\top)^\dagger)}$;
+  \item a \emph{directional-force} objective. This is the Frobenius distance between the trace-normalised force
+        ellipsoid $(AA^\top)^\dagger$, or in an indirect variant the velocity ellipsoid $AA^\top$, and a
+        prescribed load-direction matrix $F$.
+\end{itemize}
+
+\paragraph{Evidence.}
+\begin{itemize}
+  \item \emph{Planar hardware:} two Dynamixel 4R arms holding a pin-jointed plate under hanging loads. Each objective
+        produces a distinct posture while the object motion is preserved. When motion and load are \emph{not}
+        aligned, the directional objective draws less actuator current ($\sqrt{\vect i\vect i^\top}$) than force
+        manipulability.
+  \item \emph{MuJoCo, two 7-DoF Pandas:} static holding, translational pick-and-place and 6-D pick-and-place from six
+        initial configurations. Each objective moves its own metric in the intended direction, with object RMSE
+        $\le 11$\,mm. Finite-difference gradients raise the p95 cycle time to 66--74\,ms.
+\end{itemize}
+
+\paragraph{What it leaves open (and what this proposal targets).}
+\begin{enumerate}
+  \item The controller is purely \emph{kinematic}. There is no force control, no contact between the held object and
+        the environment, and no grasp/friction model.
+  \item The ellipsoid metrics assume a unit-norm joint bound. They ignore heterogeneous torque limits
+        (87\,Nm vs.\ 12\,Nm on the FR3), gravity torque and grip limits, so ``force capability'' is not tied to
+        what the robot can actually push.
+  \item With rigid grasps, Eq.~(8) of \cite{das2026} projects onto $\mathcal N(J_H)$. On two 7-DoF arms this space is
+        only \emph{2-dimensional} (one elbow self-motion per arm). The other 6 directions of $\mathcal N(A)$ are
+        relative hand motions, which are kinematically infeasible with a rigid object and are therefore discarded.
+  \item Force benefit is measured only indirectly (motor current) and only on the planar rig. The 7-DoF results are
+        simulation only.
+\end{enumerate}
+
+%=====================================================================================================
+\section{Proposal and claim}\label{sec:proposal}
+
+\subsection{Key observation: two null spaces, one torque budget}
+Consider two 7-DoF arms with rigid grasps on one object (14 joints, 6 object DoF). Item~3 above becomes the central
+idea of the proposal:
+
+\begin{center}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Subspace & Dim. & Role in \cite{das2026} (kinematic) & Role here (force domain)\\
+\midrule
+Object motion & 6 & tracked & object-level hybrid admittance\\
+Self-motion $\mathcal N(J_H)$ & 2 & manipulability optimisation & posture for wrench margin\\
+$\mathcal N(A)\setminus\mathcal N(J_H)$ & 6 & discarded (infeasible motion) & \textbf{internal wrench} $=\mathcal N(G)$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Under impedance control, the six directions that are kinematically forbidden become the space of
+internal (squeeze, twist, shear) wrenches. Internal wrench and posture decide, together, how the required object
+wrench is converted into joint torques. Joint torque is the resource that runs out first in forceful tasks, so both
+null spaces should be treated as \emph{allocators of the torque budget} rather than tuned separately.
+
+\subsection{Claim}
+\begin{quote}
+\emph{For a torque-limited dual-arm robot that applies force to the environment through a held object, jointly
+choosing the internal wrench and the arm posture to maximise a torque- and friction-constrained wrench margin
+(i)~increases the maximum sustainable task force over the best fixed-posture load distribution, and
+(ii)~predicts the measured force limit across directions and object poses.}
+\end{quote}
+Testable hypotheses:
+\begin{description}
+  \item[H1] Maximum sustained force under the full method is $\ge 1.5\times$ that of optimal load distribution at a
+            fixed posture. The factor is the target that makes the paper RSS-worthy, not a result.
+  \item[H2] The predicted margin $\alpha^\star$ matches the force measured at the onset of saturation or a reflex
+            across $\ge 3$ directions and $\ge 5$ object poses.
+  \item[H3] Reconfiguring posture and squeeze \emph{before} contact, using a learned task-wrench prior, reduces torque
+            saturation and reflex trips compared with purely reactive reconfiguration.
+\end{description}
+
+\subsection{Wrench-margin formulation}
+Notation follows \texttt{bimanual\_formulation.tex}: stacked end-effector wrenches
+$\vect w_{ee}=[\vect w_1;\vect w_2]$, grasp matrix $G$, and $N=I_{12}-G^\dagger G$. Let $\hat{\vect w}$ be the unit
+task wrench that the object must apply to the environment, and $\vect w_g$ the wrench needed to support the object's
+weight. For the current posture $\vect q=(\vect q_1,\vect q_2)$,
+\begin{equation}
+\begin{aligned}
+  \alpha^\star(\vect q)=\max_{\alpha,\,\vect w_{ee}}\ \alpha\quad
+  \text{s.t.}\quad & G\vect w_{ee}=\alpha\hat{\vect w}+\vect w_g,\\
+  & -\bar{\vect\tau}_i\le J_i^\top(\vect q_i)\vect w_i+\vect g_i(\vect q_i)\le\bar{\vect\tau}_i,
+    \qquad \bar{\vect\tau}_i=(1-\epsilon)\vect\tau_{\max,i},\quad i=1,2,\\
+  & \vect w_i\in\mathcal F_i\quad\text{(linearised friction and torsional cone, or grip-force limit)}.
+\end{aligned}
+\label{eq:margin}
+\end{equation}
+This is a small linear program (13 variables) that yields two outputs.
+\begin{enumerate}
+  \item \textbf{Internal-wrench setpoint.} $\vect w^{\mathrm{des}}_{\mathrm{int}}=N\vect w_{ee}^\star$ replaces the
+        hand-tuned squeeze $F_{\mathrm{des}}$ of the internal-force admittance. The squeeze becomes ``the internal wrench
+        that maximises margin while keeping the grasp'', not a constant. A small quadratic regulariser picks a unique
+        solution.
+  \item \textbf{Analytic posture gradient.} By the envelope theorem,
+        $\nabla_{\vect q}\alpha^\star=\sum_j\mu_j^\star\nabla_{\vect q}c_j$ over the active torque constraints $c_j$,
+        with LP duals $\mu_j^\star$. This needs only $\partial J_i/\partial\vect q$ and $\partial\vect g_i/\partial\vect q$
+        (available analytically, e.g.\ in Pinocchio), so the 66--74\,ms finite-difference bottleneck of
+        \cite{das2026} disappears. A soft-min variant keeps the gradient smooth when the active set changes. Because
+        self-motion does not move the hands, $G$ is constant along the posture update.
+\end{enumerate}
+Unlike $\sqrt{\det((AA^\top)^\dagger)}$, $\alpha^\star$ has units of force. It accounts for per-joint limits, gravity
+and grasp friction, and can be checked directly against a load cell.
+
+\subsection{Controller}
+The controller extends the object-level admittance already implemented in \texttt{armos\_core}
+(\texttt{BimanualSync}) and keeps a Cartesian impedance inner loop (crisp on the FR3). It has three levels:
+\begin{enumerate}
+  \item \emph{Object level.} A hybrid admittance on the object frame produces the object twist $\vect v_O$, with the
+        contact normal force-controlled and the tangential axes pose-controlled.
+  \item \emph{Grasp null space.} Let $B\in\mathbb R^{12\times6}$ span $\mathcal N(G)$, with a physically consistent
+        decomposition (virtual linkage \cite{williams1993} or a length-weighted pseudoinverse). The internal space is
+        split into force-controlled directions (squeeze, twist) and pose-controlled directions:
+        \begin{equation}
+          \vect v^{\mathrm{cmd}}=G^\top\vect v_O+B\left(S^f_{\mathrm{int}}\vect\nu^{\mathrm{int}}
+          +S^p_{\mathrm{int}}\vect\nu^{\mathrm{rel}}\right).
+        \end{equation}
+        Here $\vect\nu^{\mathrm{int}}$ is the damped internal-force admittance driven to
+        $\vect w^{\mathrm{des}}_{\mathrm{int}}$ from~\eqref{eq:margin}, and $\vect\nu^{\mathrm{rel}}$ is the
+        relative-pose correction. Splitting the space removes the conflict in the current draft, where both terms act
+        on the whole of $\mathcal N(G)$ and fight each other.
+  \item \emph{Kinematic null space.} The posture reference
+        $\vect q_{ns}\leftarrow\vect q_{ns}+\Delta t\,\Lambda\nabla_{\vect q}\alpha^\star$ is sent to the inner loop's
+        dynamically consistent null-space term, so it acts without perturbing the Cartesian targets.
+\end{enumerate}
+Under a rigid grasp the three levels act on complementary subspaces. We will state a passivity-based stability
+argument for the composite system in contact with a passive environment.
+
+Supporting changes:
+\begin{itemize}
+  \item replace the fixed object tare with online mass/CoM identification, so that gravity compensation rotates with
+        the object;
+  \item add a load cell under the contact surface as ground truth, since the FR3's external-wrench estimate is biased
+        and the internal wrench is the \emph{difference} of two such estimates;
+  \item log every limit that can silently cap the force: crisp target-delta clipping, torque-rate limits and reflex
+        thresholds.
+\end{itemize}
+
+\subsection{Learning component: anticipatory reconfiguration}
+Posture and squeeze converge in hundreds of milliseconds (cf.\ Fig.~4 of \cite{das2026}), so reconfiguring only when
+the force peak arrives is too late. We learn a task-wrench prior $\hat{\vect w}(s)=f_\theta(s)$, conditioned on task
+phase and object pose, from a few teleoperated demonstrations with force labels. The controller evaluates
+$\alpha^\star$ against the \emph{predicted} wrench over a short horizon and reallocates posture and internal wrench
+before contact. The learned prior directly causes the H3 effect and is ablated against the reactive version. The
+closest learning work, ManiDP \cite{li2025manidp}, guides a diffusion policy with manipulability ellipsoids. It has
+no torque or friction constraints and runs on position-controlled arms.
+
+\subsection{Positioning against prior work}
+The individual ingredients are not new: cooperative object impedance \cite{schneider1992,caccavale2008},
+internal-force modelling \cite{uchiyama1988,williams1993}, load distribution \cite{erhart2015}, friction-aware
+squeeze \cite{ren2021}, force-oriented postures \cite{chiu1988,lee1989,ajoudani2017}, force polytopes
+\cite{skuric2021}, and null-space torque reduction during force interaction \cite{jadav2024}. A 2026 review covers
+most of this ground \cite{zhu2026review}. The gap lies in the \emph{combination}, an online closed loop on hardware,
+and a validated capacity prediction:
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}Xccccccc@{}}
+\toprule
+Work & \rotatebox{0}{Torque lim.} & Friction & Int.\ wrench & Posture & Env.\ contact & Hardware & Learning\\
+\midrule
+Das \emph{et al.}\ 2026 \cite{das2026} & \no & \no & \no & \yes & \no & planar & \no\\
+Ren \emph{et al.}\ 2021 \cite{ren2021} & \no & \yes & \yes & \no & \no & \yes & \no\\
+Wong \emph{et al.}\ 2026 \cite{wong2026} & \no & \yes & implicit & \no & \no & \yes & \no\\
+Zhang \emph{et al.}\ 2026 (bracing) \cite{zhang2026brace} & soft & \yes & \no & \yes & \yes & \yes & RL\\
+Sci.\ Rep.\ 2026 \cite{scirep2026} & \yes & -- & \no & \yes & \yes & \yes & \no\\
+ManiDP 2025 \cite{li2025manidp} & \no & \no & \no & \yes & \no & \yes & \yes\\
+\midrule
+\textbf{Proposed} & \yes & \yes & \yes & \yes & \yes & \yes & \yes\\
+\bottomrule
+\end{tabularx}
+\end{center}
+\noindent Notes: \cite{zhang2026brace} is a single-arm working task with the other hand braced on a wall, with no
+shared object. \cite{scirep2026} is single-arm, inducing support contact through the null space. This table is
+based on abstracts and full-text reading for \cite{wong2026,ren2021,zhang2026brace,li2025manidp}. For
+\cite{erhart2015} and \cite{scirep2026} it is based on abstracts only and must be checked against the full text,
+in particular whether \cite{erhart2015} also optimises posture.
+
+%=====================================================================================================
+\section{Applications}\label{sec:apps}
+Collaborative arms and humanoid arms have low payloads: about 3\,kg for the FR3, and the humanoid in
+\cite{zhang2026brace} reports 13.5\,N of usable force without bracing. Many useful tasks need sustained forces well
+above a single arm's budget. We did not find a published study that quantifies single-arm shortfalls per task, so
+the motivation rests on payload specifications plus task requirements.
+\begin{itemize}
+  \item \textbf{Surface finishing.} Sanding, scraping and polishing with a two-handed tool need sustained normal force
+        along a path while the binding joint changes with pose.
+  \item \textbf{Press-fit and tight insertion.} Large parts such as shafts, bearings and connectors need high axial
+        force with lateral compliance.
+  \item \textbf{Aerospace drilling and fastening.} Clamping force is reported as decisive for hole quality and
+        currently requires high-payload systems.
+  \item \textbf{Logistics: boxes and totes beyond single-arm payload.} This is the motivation of \cite{wong2026}.
+        Lifting alone is not novel; force-controlled placing and pushing are.
+  \item \textbf{Humanoid and assistive manipulation.} Pushing furniture, opening stuck lids, carrying bulky objects:
+        settings where the actuators are fixed and the capacity has to come from allocation.
+  \item \textbf{Internal-wrench tasks.} Twisting a lid, bending a rod or tensioning a strap, where $\mathcal N(G)$ is
+        the task itself rather than a resource. These show the same framework is general.
+\end{itemize}
+
+%=====================================================================================================
+\section{Sharpening the claim}\label{sec:sharpen}
+\begin{enumerate}
+  \item \textbf{Beat the strong baseline, not a strawman.} ``Two arms push harder than one'' is obvious. The reported
+        gain must be over optimal load distribution at a fixed posture \cite{erhart2015}, and ideally over that plus
+        the force-manipulability posture of \cite{das2026}.
+  \item \textbf{Make predicted vs.\ measured force the headline figure.} A scatter of $\alpha^\star$ against the
+        load-cell force at saturation, across directions and poses, validates the model. We did not find this in
+        prior bimanual work.
+  \item \textbf{Do not lead with posture alone.} With rigid grasps on two FR3s the self-motion space is 2-dimensional,
+        so most of the gain is expected from the internal-wrench allocation. Say this explicitly and show the split
+        in an ablation (posture only / internal wrench only / both).
+  \item \textbf{Use the torque-budget framing.} ``The six directions the kinematic formulation discards are the
+        internal-wrench space'' connects this work to \cite{das2026} and gives the paper a single idea.
+  \item \textbf{Bimanual bracing through the object.} The second arm braces \emph{through} the shared object, and the
+        internal wrench sets how much it braces versus how much it works. This links to the 2026 bracing line of work
+        \cite{zhang2026brace}.
+  \item \textbf{Keep the learning piece load-bearing.} The anticipatory wrench prior (H3) answers a question the
+        reactive controller cannot. A generic policy on top would be judged as decoration.
+  \item \textbf{Treat the analytic gradient as an enabler.} It fixes the latency of \cite{das2026}, but is not a
+        headline contribution.
+  \item \textbf{Report where it does not help,} e.g.\ loads aligned with gravity where the posture is already
+        near-optimal.
+\end{enumerate}
+
+\paragraph{Go/no-go experiment (weeks 1--3).} Two arms hold a bar and press on a load cell with a ramped force target
+until saturation or a reflex trip, over 3 directions $\times$ 5 object poses $\times$ 5--10 trials, first in MuJoCo
+and then on the FR3s. Compare:
+\begin{enumerate}
+  \item a single arm;
+  \item optimal load distribution at a fixed posture;
+  \item that plus posture optimisation;
+  \item the full margin optimisation.
+\end{enumerate}
+If (4)/(2) $\ge 1.5$ and H2 holds, we target RSS with the demonstrations below. Otherwise the systems and hardware
+contribution goes to RA-L/ICRA, or the novelty shifts to the anticipatory component (H3).
+
+\paragraph{Demonstrations (if go).}
+\begin{enumerate}
+  \item the force-capacity benchmark (headline, quantitative);
+  \item two-handed sanding with high normal force on a tilted or curved surface;
+  \item press-fit insertion of a large part;
+  \item an internal-wrench task (stuck lid or bending);
+  \item a human push on the arm during high-force pressing, showing that posture absorbs the disturbance while the
+        object wrench is held.
+\end{enumerate}
+
+%=====================================================================================================
+\begin{thebibliography}{99}\small
+\bibitem{das2026} D.~Das, Barat~S., H.~J.~Palanthandalam-Madapusi, ``Task-specific manipulability metrics for
+  redundancy optimization in cooperative manipulation,'' \emph{Industrial Robot}, 2026, doi:10.1108/IR-05-2026-0221.
+\bibitem{jadav2024} S.~Jadav, H.~J.~Palanthandalam-Madapusi, ``Utilization of manipulator redundancy for torque
+  reduction during force interaction,'' \emph{ASME Letters in Dynamic Systems and Control}, 4(2):021005, 2024.
+\bibitem{schneider1992} S.~A.~Schneider, R.~H.~Cannon, ``Object impedance control for cooperative manipulation:
+  theory and experimental results,'' \emph{IEEE Trans.\ Robotics and Automation}, 8(3), 1992.
+\bibitem{caccavale2008} F.~Caccavale, M.~Uchiyama, ``Cooperative manipulators,'' in \emph{Springer Handbook of
+  Robotics}, 2008.
+\bibitem{uchiyama1988} M.~Uchiyama, P.~Dauchez, ``A symmetric hybrid position/force control scheme for the
+  coordination of two robots,'' \emph{Proc.\ IEEE ICRA}, 1988.
+\bibitem{williams1993} D.~Williams, O.~Khatib, ``The virtual linkage: a model for internal forces in multi-grasp
+  manipulation,'' \emph{Proc.\ IEEE ICRA}, 1993.
+\bibitem{erhart2015} S.~Erhart, S.~Hirche, ``Internal force analysis and load distribution for cooperative
+  multi-robot manipulation,'' \emph{IEEE Trans.\ Robotics}, 2015.
+\bibitem{ren2021} X.~Ren, L.~Huang, M.~Zhao, ``Prioritized hierarchical compliance control for dual-arm robot stable
+  clamping,'' \emph{Proc.\ IEEE ROBIO}, 2021, arXiv:2112.10444.
+\bibitem{wong2026} K.~I.~Wong, L.~Yang, Q.~Y.~Lee, D.~Campolo, ``Industrial dual-arm box handling via online inertial
+  estimation and convex wrench optimization,'' arXiv:2605.22021, 2026.
+\bibitem{zhang2026brace} Z.~Zhang, C.~Lehnert, W.~N.~Browne, J.~M.~Roberts, ``Brace yourself: task-conditioned
+  environmental bracing for forceful humanoid manipulation,'' arXiv:2609.25486, 2026.
+\bibitem{scirep2026} ``Enabling extended tool manipulation through redundancy-driven contact exploitation,''
+  \emph{Scientific Reports}, 2026, doi:10.1038/s41598-026-60582-y.
+\bibitem{li2025manidp} Z.~Li \emph{et al.}, ``ManiDP: manipulability-aware diffusion policy for posture-dependent
+  bimanual manipulation,'' \emph{Proc.\ IEEE/RSJ IROS}, 2025, arXiv:2510.23016.
+\bibitem{chiu1988} S.~L.~Chiu, ``Task compatibility of manipulator postures,'' \emph{IJRR}, 7(5), 1988.
+\bibitem{lee1989} S.~Lee, ``Dual redundant arm configuration optimization with task-oriented dual arm
+  manipulability,'' \emph{IEEE Trans.\ Robotics and Automation}, 5(1), 1989.
+\bibitem{ajoudani2017} A.~Ajoudani, N.~G.~Tsagarakis, A.~Bicchi, ``Choosing poses for force and stiffness control,''
+  \emph{IEEE Trans.\ Robotics}, 33(6), 2017.
+\bibitem{skuric2021} A.~Skuric, V.~Padois, D.~Daney, ``On-line force capability evaluation based on efficient
+  polytope vertex search,'' \emph{Proc.\ IEEE ICRA}, 2021, arXiv:2011.05226.
+\bibitem{zhu2026review} X.~Zhu \emph{et al.}, ``Motion-force duality in control of anthropomorphic dual redundant
+  robotic arms: modeling, performance, and optimization for dexterous manipulation,'' \emph{Cogent Engineering},
+  2026, doi:10.1080/23311916.2026.2720090.
+\end{thebibliography}
+
+\end{document}

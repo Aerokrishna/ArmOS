@@ -25,7 +25,6 @@ Environments:
 | Env | Use it for | Don't use it for |
 |---|---|---|
 | `~/.venvs/armos_ws` | everything ROS (sim bridge, admittance, colcon) | torch / SB3 |
-| `~/.venvs/armos` (`armos` alias in .bashrc) | old armos, fallback | — |
 
 ## 2. Build (ROS terminal)
 

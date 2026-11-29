@@ -1,6 +1,6 @@
 """Controller tests: hold drift, stiffness under an external force, torque limits, stability.
 
-Moved from mujoco_rl_bed/tests/test_controller.py. The laws come from armos_core and the plant is
+Moved from mujoco_rl_bed/tests/test_controller.py. The laws come from armos_sim.control and the plant is
 armos_sim's ArmPlant on the Menagerie Panda + hand (franka.yaml, torque actuation), the same robot model
 as mujoco_rl_bed (no joint friction; the FR3 model's frictionloss makes the stiffness and settling
 tolerances below fail by design). The test bodies are unchanged.
@@ -16,10 +16,10 @@ import mujoco
 import numpy as np
 import pytest
 
-from armos_core.control.cartesian_impedance import CartesianImpedance, CartesianImpedanceCfg
-from armos_core.control.joint_impedance import JointImpedanceCfg
-from armos_core.math.mj_math import DampedLeastSquares, GravityTorque, damped_pinv
 from armos_sim import ASSETS_DIR
+from armos_sim.control.cartesian_impedance import CartesianImpedance, CartesianImpedanceCfg
+from armos_sim.control.joint_impedance import JointImpedanceCfg
+from armos_sim.control.mj_math import DampedLeastSquares, GravityTorque, damped_pinv
 from armos_sim.plant import ArmPlant
 
 DT = 0.002

@@ -3,7 +3,7 @@
 `make_controller` picks an arm's controller from its actuation:
     position → `_ArmController` (below): mode switching with a blended joint reference, commands, and the
                per-mode references from `modes.position`.
-    torque   → `modes.torque._TorqueArmController`: the armos_core torque laws.
+    torque   → `modes.torque._TorqueArmController`: the armos_sim.control torque laws.
 """
 
 from __future__ import annotations
@@ -84,6 +84,12 @@ class _ArmController:
         self._pink = pink_solver
         self._latch = _ModeLatch(cfg.ndof)
         self._q_ref = cfg.q_home.copy()
+        # MuJoCo position servo: force = kp (ctrl - q) - kv qd, which damps towards zero velocity. JOINT_VEL
+        # leads the setpoint by kv/kp * qd_cmd so the servo applies kp (q_ref - q) + kv (qd_cmd - qd).
+        m = mj.model
+        ids = [mj.actuator_id(a) for a in cfg.actuator_names]
+        kp = m.actuator_gainprm[ids, 0]
+        self._vel_lead = np.where(kp > 0.0, -m.actuator_biasprm[ids, 2] / np.where(kp > 0.0, kp, 1.0), 0.0)
         self._joint_cmd: Optional[_JointCmd] = None
         self._task_cmd: Optional[_TaskCmd] = None
 
@@ -182,6 +188,8 @@ class _ArmController:
             q_new = (1.0 - a) * self._latch.q_latch + a * q_new
 
         self._q_ref = q_new.copy()
+        if mode == ControlMode.JOINT_VEL and self._joint_cmd and self._joint_cmd.velocity is not None:
+            q_new = q_new + (a * self._vel_lead) * self._joint_cmd.velocity
         return q_new, tau_ff
 
 

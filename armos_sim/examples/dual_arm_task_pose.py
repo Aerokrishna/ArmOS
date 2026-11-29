@@ -1,9 +1,9 @@
 #!/usr/bin/env python
-"""Run the CyRo simulation demo."""
+"""Run the Armos simulation demo."""
 
 import time
 import numpy as np
-from armos_sim import ASSETS_DIR, CyRoSimulator
+from armos_sim import ASSETS_DIR, ArmosSimulator
 from armos_sim import ControlMode, Telemetry
 from pathlib import Path
 
@@ -19,7 +19,7 @@ def main_demo() -> None:
     """Run the built-in demo (interactive MuJoCo viewer)."""
     time.sleep(1)  # let OS scheduler settle before launching viewer
 
-    sim = CyRoSimulator(config_path=default, actuation="position")
+    sim = ArmosSimulator(config_path=default, actuation="position")
 
     def on_step(tick: int, t: float, telem: Telemetry) -> None:
         # print(tick)

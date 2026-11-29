@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Robot configuration for CyRo simulation framework.
+# Robot configuration for Armos simulation framework.
 #
 # WHAT YOU SPECIFY HERE
 #   scene_xml_path        – MJCF scene file, relative to this config file

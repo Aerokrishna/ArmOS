@@ -1,5 +1,4 @@
-"""Math helpers: rotations (so3), rigid transforms (se3), grasp matrix, filters, limits, allocation-free MuJoCo
-math."""
+"""Math helpers: rotations (so3), rigid transforms (se3), grasp matrix, filters, limits. Pure numpy."""
 
 from armos_core.math.filters import LowPass1
 from armos_core.math.grasp import (

@@ -22,7 +22,7 @@ import numpy as np
 from armos_core.control.bimanual import MODES, BimanualCfg, BimanualSync
 from armos_core.math.se3 import make_T
 from armos_core.math.so3 import rot_to_rotvec, rotvec_to_rot
-from armos_sim import ASSETS_DIR, ControlMode, CyRoSimulator, Telemetry
+from armos_sim import ASSETS_DIR, ControlMode, ArmosSimulator, Telemetry
 
 CONFIG = ASSETS_DIR / "franka_emika_panda" / "dual_franka.yaml"
 ARMS = ("left", "right")
@@ -55,7 +55,7 @@ def main():
     if args.headless and args.cycles <= 0:
         raise SystemExit("--headless needs --cycles > 0")
     rng = np.random.default_rng(args.seed)
-    sim = CyRoSimulator(config_path=CONFIG, realtime_factor=0.0 if args.headless else 1.0)
+    sim = ArmosSimulator(config_path=CONFIG, realtime_factor=0.0 if args.headless else 1.0)
     sync = BimanualSync(BimanualCfg(
         mode=args.mode, coupling=args.coupling, max_lin_vel=args.max_lin_vel,
         max_ang_vel=args.max_ang_vel, max_lin_acc=args.max_lin_acc, max_ang_acc=args.max_ang_acc))

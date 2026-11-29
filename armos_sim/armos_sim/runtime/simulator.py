@@ -1,4 +1,4 @@
-"""CyRoSimulator — high-level API for the armos MuJoCo simulation."""
+"""ArmosSimulator — high-level API for the armos MuJoCo simulation."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def _resolve_config_path(config_path) -> Path:
     return default
 
 
-class CyRoSimulator:
+class ArmosSimulator:
     """
     High-level simulator for one or more robot arms.
 
@@ -156,7 +156,7 @@ class CyRoSimulator:
 
         self._reset_to_home()
         logger.info(
-            "CyRoSimulator ready | arms=%s | torque arms=%s | physics dt=%.4f s | "
+            "ArmosSimulator ready | arms=%s | torque arms=%s | physics dt=%.4f s | "
             "control every %d steps (%.4f s) | admittance every %d steps | Pinocchio=%s | Pink=%s",
             list(self._arm_configs.keys()),
             self._torque_arms,
@@ -431,7 +431,7 @@ class CyRoSimulator:
     def close(self) -> None:
         self._running = False
 
-    def __enter__(self) -> "CyRoSimulator":
+    def __enter__(self) -> "ArmosSimulator":
         return self
 
     def __exit__(self, *_) -> None:

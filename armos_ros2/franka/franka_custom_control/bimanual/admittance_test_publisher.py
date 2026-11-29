@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Static test publisher for armos_control's admittance_controller.
+"""Static test publisher for admittance_controller.py.
 
 Latches the first current_pose as the reference, then keeps publishing (topics are relative,
 so they follow the robot namespace):

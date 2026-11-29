@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 """Spiral peg insertion example, with an optional hole calibration.
 
-    ros2 launch armos_control admittance.launch.py use_sim:=false load_gripper:=true
-    # (crisp cartesian_controller + armos_control admittance_controller; do not touch: wrench tare)
+    ros2 launch franka_custom_control cartesian_control.launch.py load_gripper:=true \
+        start_controller:=cartesian_controller
     # grasp the peg, close the UI (it also publishes target_pose)
+    ros2 run franka_custom_control admittance_controller.py     # do not touch: wrench tare
 
 Calibrate (once, or whenever the hole moves):
     ros2 run franka_custom_control spiral_insertion_demo.py --calibration true
@@ -33,7 +34,7 @@ import yaml
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 
-from spiral_search import POSE_MODE, SpiralParams, _Io, _now, _spin_until, spiral_insert
+from spiral_search import POSE_MODE, SpiralParams, _Io, _spin_until, spiral_insert
 
 DEFAULT_CALIB = os.path.expanduser('~/.ros/spiral_insertion_hole.yaml')
 
@@ -97,10 +98,10 @@ def wait_ready(node, io):
 
 def hold(node, io, p, xyz, quat, seconds):
     dt = 1.0 / p.rate
-    t_end = _now(node) + seconds
-    while _now(node) < t_end:
+    t_end = time.monotonic() + seconds
+    while time.monotonic() < t_end:
         io.send(POSE_MODE, xyz, quat)
-        _spin_until(node, _now(node) + dt)
+        _spin_until(node, time.monotonic() + dt)
 
 
 def calibrate(node, io, p, guide_axes):
@@ -117,17 +118,17 @@ def calibrate(node, io, p, guide_axes):
         if not io.fresh():
             raise RuntimeError('pose / wrench stale during calibration')
         io.send(guide_axes, pos0, quat0)        # zero target wrench on the free axes
-        _spin_until(node, _now(node) + dt)
+        _spin_until(node, time.monotonic() + dt)
         t_log += dt
         if t_log >= 1.0:
             t_log = 0.0
             log.info(f'  TCP {np.round(io.pos, 4).tolist()}')
     here, q = io.pos.copy(), io.quat.copy()
     samples = []
-    t_end = _now(node) + 0.5
-    while _now(node) < t_end:            # hold still and average
+    t_end = time.monotonic() + 0.5
+    while time.monotonic() < t_end:            # hold still and average
         io.send(POSE_MODE, here, q)
-        _spin_until(node, _now(node) + dt)
+        _spin_until(node, time.monotonic() + dt)
         samples.append(io.pos.copy())
     return np.mean(samples, axis=0), io.quat.copy()
 
@@ -139,20 +140,20 @@ def move_to(node, io, p, xyz, quat, speed, ang_speed, what):
     dist, ang = float(np.linalg.norm(xyz - p0)), quat_angle(q0, quat)
     T = max(dist / speed, ang / ang_speed, 0.2)
     log.info(f'{what}: {dist * 1e3:.1f} mm, {math.degrees(ang):.1f} deg in {T:.1f} s')
-    dt, t0 = 1.0 / p.rate, _now(node)
+    dt, t0 = 1.0 / p.rate, time.monotonic()
     while True:
-        s = min(1.0, (_now(node) - t0) / T)
+        s = min(1.0, (time.monotonic() - t0) / T)
         sm = s * s * (3.0 - 2.0 * s)
         io.send(POSE_MODE, p0 + sm * (xyz - p0), slerp(q0, quat, sm))
-        _spin_until(node, _now(node) + dt)
+        _spin_until(node, time.monotonic() + dt)
         if not io.fresh():
             raise RuntimeError(f'pose / wrench stale during {what}')
         if s >= 1.0:
             break
-    t_end = _now(node) + 3.0
-    while _now(node) < t_end:
+    t_end = time.monotonic() + 3.0
+    while time.monotonic() < t_end:
         io.send(POSE_MODE, xyz, quat)
-        _spin_until(node, _now(node) + dt)
+        _spin_until(node, time.monotonic() + dt)
         if np.linalg.norm(io.pos - xyz) < 0.0015 and quat_angle(io.quat, quat) < math.radians(1):
             return
     log.warning(f'{what}: settled {np.linalg.norm(io.pos - xyz) * 1e3:.1f} mm, '
@@ -287,8 +288,8 @@ def main():
     print(f'spiral insertion: {result}')
     if hole is not None:
         io = _Io(node, p)
-        t_end = _now(node) + 1.0
-        while io.pos is None and _now(node) < t_end:
+        t_end = time.monotonic() + 1.0
+        while io.pos is None and time.monotonic() < t_end:
             rclpy.spin_once(node, timeout_sec=0.1)
         if io.pos is not None:
             d = io.pos - hole[0]

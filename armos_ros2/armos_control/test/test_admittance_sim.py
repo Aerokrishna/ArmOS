@@ -4,7 +4,7 @@ Closed-loop validation of the admittance controller (armos_control/admittance.py
 
 Everything runs in one process, on the same topics as the real FR3:
 
-  CyRoSimulator   dual_franka config (torque actuation, wrist F/T sensors from
+  ArmosSimulator   dual_franka config (torque actuation, wrist F/T sensors from
                   dual_panda.xml, gravity on) + a table under the TCP, added here in memory only
   ArmosBridge     sim_bridge.py: /left/{current_pose, franka_robot_state_broadcaster/...}
                   out, /left/target_pose in (crisp's Cartesian impedance), /clock
@@ -65,7 +65,7 @@ from armos_control.sim_bridge import ArmosBridge
 from armos_control.admittance import AdmittanceController
 from armos_sim.model.actuation import swap_to_motors
 from armos_sim.runtime import simulator as sim_module
-from armos_sim import CyRoSimulator
+from armos_sim import ArmosSimulator
 
 PARAMS_FILE = Path(__file__).resolve().parents[1] / "config" / "admittance.yaml"
 
@@ -129,7 +129,7 @@ def _augment_model(scene_path, arm_configs, arm_cfg, table_drop, loaded_model):
 
 
 def build_sim(table_drop):
-    """Construct CyRoSimulator through its normal YAML path, swapping in the model with the table."""
+    """Construct ArmosSimulator through its normal YAML path, swapping in the model with the table."""
     original = sim_module._RobotLoader.from_yaml
     info = {}
 
@@ -146,7 +146,7 @@ def build_sim(table_drop):
     sim_module._RobotLoader.from_yaml = staticmethod(patched)
     try:
         config = armos_ros_sim._resolve_runtime_config(armos_ros_sim._resolve_config_path(None))
-        sim = CyRoSimulator(config_path=config)
+        sim = ArmosSimulator(config_path=config)
     finally:
         sim_module._RobotLoader.from_yaml = staticmethod(original)
     return sim, info
