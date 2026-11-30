@@ -428,7 +428,9 @@ This is kinematic only, with no forces: `BimanualSync`'s `spatial` idea without 
 
 | Date | Phase / step | Robot | Result | Notes |
 |---|---|---|---|---|
-| | 1.3 cyclictest | — | max latency = | RT kernel? |
+| 2026-11-30 | 1.3 cyclictest (in container, 60 s, build load ~14) | — | max = 4 µs on isolated core 12; 23 µs on core 3 | RT kernel already installed (6.8.12-rt-tegra, PREEMPT_RT); isolcpus=12,13 |
+| 2026-11-30 | 1.4 network | A .17 / B .14 | ping 0% loss; RTT avg 0.26 ms (A) / 0.79 ms (B) | A on RJ45 enP2p1s0 1 Gb/s; B on USB RTL8152 100 Mb/s: replace with a 1 Gb/s USB 3 adapter |
+| 2026-11-30 | 1.7 build + fake hw | — | 13 pkgs built; joint_velocity_controller active | Added ros-humble-moveit-core/msgs (franka_example_controllers needs them, undeclared) |
 | | 2.2 echo_robot_state | B .14 | | |
 | | 2.3 communication_test | B .14 | lost = , max = | |
 | | 2.6 DLS full | B .14 | max err = | |

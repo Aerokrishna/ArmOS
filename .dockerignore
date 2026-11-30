@@ -1,0 +1,7 @@
+# Build context is the repo root (docker/thor/compose.yaml); send only what the Dockerfile copies.
+*
+!requirements-ros-venv.txt
+!constraints.txt
+!docker/thor/rosdep-apt.txt
+!docker/thor/entrypoint.sh
+!docker/thor/ros_env.sh

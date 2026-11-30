@@ -1,0 +1,30 @@
+# Start with ./dev.sh (sets HOST_UID/HOST_GID/HOST_USER from the calling user).
+services:
+  armos:
+    build:
+      context: ../..
+      dockerfile: docker/thor/Dockerfile
+      args:
+        USERNAME: ${HOST_USER:-armos}
+        HOST_UID: ${HOST_UID:-1000}
+        HOST_GID: ${HOST_GID:-1000}
+    image: armos-thor:humble
+    container_name: armos
+    runtime: runc                # daemon default is nvidia; nothing here uses the GPU
+    network_mode: host
+    ipc: host
+    cap_add: [SYS_NICE]
+    ulimits:
+      rtprio: 99
+      memlock: -1
+    volumes:
+      - ${HOME}/armos_ws:${HOME}/armos_ws
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    working_dir: ${HOME}/armos_ws
+    environment:
+      ARMOS_WS: ${HOME}/armos_ws
+      PYTHONPATH: ${HOME}/armos_ws/armos_core   # armos_core from source; no pip -e needed
+      DISPLAY: ${DISPLAY:-:0}
+      ROS_DOMAIN_ID: "7"
+    stdin_open: true
+    tty: true
