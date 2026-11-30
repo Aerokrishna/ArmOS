@@ -15,7 +15,7 @@ repositories:
   libfranka:
     type: git
     url: https://github.com/frankarobotics/libfranka.git
-    version: 4448c390ea7c6af3966bcfae6308d41cee4eb7ac  # 0.17.0
+    version: 95b406f47c97cedfbe426c04d8fb7f83a9885e1c  # 0.20.4 (FR3 system >= 5.9, robot protocol 10)
   franka_description:
     type: git
     url: https://github.com/frankarobotics/franka_description.git

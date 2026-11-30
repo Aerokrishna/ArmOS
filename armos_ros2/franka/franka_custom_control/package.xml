@@ -38,6 +38,9 @@
   <exec_depend>python3-pyqt5</exec_depend>
   <exec_depend>python3-pyqtgraph</exec_depend>
 
+  <!-- dls_franka_test.py (DLS IK on the robot_description model) -->
+  <exec_depend>pinocchio</exec_depend>
+
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 

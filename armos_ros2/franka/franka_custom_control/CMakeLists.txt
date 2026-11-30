@@ -52,7 +52,7 @@ install(DIRECTORY include/
 # Control UI (PyQt5) python package + executable
 ament_python_install_package(franka_control_ui PACKAGE_DIR ui/franka_control_ui)
 install(
-  PROGRAMS scripts/franka_control_ui scripts/set_collision_behavior.py
+  PROGRAMS scripts/franka_control_ui scripts/set_collision_behavior.py scripts/dls_franka_test.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
