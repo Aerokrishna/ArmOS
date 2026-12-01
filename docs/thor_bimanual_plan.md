@@ -431,12 +431,14 @@ This is kinematic only, with no forces: `BimanualSync`'s `spatial` idea without 
 | 2026-11-30 | 1.3 cyclictest (in container, 60 s, build load ~14) | — | max = 4 µs on isolated core 12; 23 µs on core 3 | RT kernel already installed (6.8.12-rt-tegra, PREEMPT_RT); isolcpus=12,13 |
 | 2026-11-30 | 1.4 network | A .17 / B .14 | ping 0% loss; RTT avg 0.26 ms (A) / 0.79 ms (B) | A on RJ45 enP2p1s0 1 Gb/s; B on USB RTL8152 100 Mb/s: replace with a 1 Gb/s USB 3 adapter |
 | 2026-11-30 | 1.7 build + fake hw | — | 13 pkgs built; joint_velocity_controller active | Added ros-humble-moveit-core/msgs (franka_example_controllers needs them, undeclared) |
-| | 2.2 echo_robot_state | B .14 | | |
-| | 2.3 communication_test | B .14 | lost = , max = | |
-| | 2.6 DLS full | B .14 | max err = | |
-| | 2.2 echo_robot_state | A .17 | | |
-| | 2.3 communication_test | A .17 | lost = , max = | |
-| | 2.6 DLS full | A .17 | max err = | |
+| 2026-11-30 | 2.2 echo_robot_state | B .14 | OK: 0.20.4 accepted by 5.9.1 | robot_mode Idle, no errors; Franka Hand (m_ee 0.73 kg). Link: RTL8153 USB at 100 Mb/s, ping RTT 0.28 ms avg |
+| 2026-11-30 | 2.3 communication_test | B .14 | success rate min/avg/max = 0.89/1.00/1.00 (10000 samples) | Some packet loss (min 0.89) on the RTL8153 USB link at 100 Mb/s; no reflex, no errors after. Fix to 1 Gb/s before phase 3 |
+| 2026-11-30 | 2.2 echo_robot_state | A .17 | OK: 0.20.4 accepted by 5.10.0 | robot_mode Idle, no current/last errors; EE configured as Franka Hand (m_ee 0.73 kg, F_T_EE z 0.1034) |
+| 2026-11-30 | 2.3 communication_test | A .17 | success rate min/avg/max = 1.00/1.00/1.00 (10000 samples), lost = 0 | RJ45 1 Gb/s, not CPU-pinned; no errors after; zero-torque drift j2 ~0.2° |
+| 2026-11-30 | 2.6 DLS full | A .17 / B .14 | both pass; last run max err = 1.5 mm / 0.11 deg | user-run. B's first full run aborted on a joint_motion_generator_acceleration_discontinuity reflex during 3.7 ms control-loop stall bursts (100 Mb/s USB link); passed on a clean relaunch |
+| 2026-11-30 | 3.1 fake hw, namespaces | /left, /right | dls_franka_test per namespace: 0.6 / 0.5 mm; other arm unchanged | calculate_dynamics in mock hw (franka_ros2.patch); per-ns TF |
+| 2026-11-30 | 3.2 calibration (touch) | both | yaw fit, 3 desk points: right base [0.0225, -0.6293, 0.0026] m, yaw 0.58 deg; RMS 3.55 mm | points only 15.6 cm apart (yaw resolved to ~1 deg; translation-only RMS 3.65 mm). Redo >= 40 cm spread before spatial work with an object |
+| 2026-11-30 | 3.3 fake hw, bimanual_dls_test | both | temporal 5/10 cm: arrive together (0 ms, 0.1 % progress gap); independent: 1665 ms apart; spatial z 5 cm + rz 5 deg: EE-EE pose held 0.8 mm / 0.02 deg | masked arm OK; preflight rejects clearance < 15 cm |
 
 ## 5. Open decisions (ask the user)
 1. Network: option A (switch) or B (separate ports)? Keep `192.168.1.x` or move to `172.16.0.x`?

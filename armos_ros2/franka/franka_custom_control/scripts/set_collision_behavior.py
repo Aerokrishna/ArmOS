@@ -50,9 +50,19 @@ def main():
     if not client.wait_for_service(timeout_sec=timeout):
         node.get_logger().error(f'{client.srv_name} not available after {timeout:.0f} s')
         return 1
-    future = client.call_async(req)
-    rclpy.spin_until_future_complete(node, future, timeout_sec=10.0)
-    res = future.result()
+    # Retry: right after discovery the server's reply can be lost ("failed to send response ...
+    # client will not receive response"), a DDS matching race. Setting the thresholds is idempotent.
+    res = None
+    for attempt in range(1, 4):
+        end = node.get_clock().now().nanoseconds + 500_000_000      # let the reply path match
+        while node.get_clock().now().nanoseconds < end:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        future = client.call_async(req)
+        rclpy.spin_until_future_complete(node, future, timeout_sec=5.0)
+        res = future.result()
+        if res is not None:
+            break
+        node.get_logger().warn(f'no response from {client.srv_name} (attempt {attempt}/3), retrying')
     if res is None or not res.success:
         node.get_logger().error(
             f'setting collision behavior failed: {res.error if res else "no response"}')

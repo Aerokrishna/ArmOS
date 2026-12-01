@@ -11,7 +11,7 @@ setup(
     data_files=[
         ("share/ament_index/resource_index/packages", [f"resource/{package_name}"]),
         (f"share/{package_name}", ["package.xml"]),
-        (f"share/{package_name}/config", glob("config/*.yaml")),
+        (f"share/{package_name}/config", glob("config/*.yaml") + glob("config/*.json")),
         (f"share/{package_name}/config/peg_hole", glob("config/peg_hole/*.yaml") + glob("config/peg_hole/*.xml")),
         (f"share/{package_name}/launch", glob("launch/*.launch.py")),
     ],
@@ -28,6 +28,10 @@ setup(
             "armos_ros_sim = armos_control.sim_bridge:main",
             "admittance_controller = armos_control.admittance:main",
             "dls_ik = velocity_control.dls_ik:main",
+            "bimanual_dls_test = armos_control.bimanual_dls_test:main",
+            "bimanual_calibrate = armos_control.bimanual_calibrate:main",
+            "tray_demo = armos_control.tray_demo:main",
+            "tray_demo_teach = armos_control.tray_demo_teach:main",
         ],
     },
 )

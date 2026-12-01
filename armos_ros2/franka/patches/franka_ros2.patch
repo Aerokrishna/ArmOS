@@ -49,6 +49,31 @@ index 165d4d7..7d57b31 100644
              nodes.append(
                  Node(
                      package='controller_manager',
+diff --git a/franka_bringup/launch/franka.launch.py b/franka_bringup/launch/franka.launch.py
+index c1fa42f..9528cbd 100644
+--- a/franka_bringup/launch/franka.launch.py
++++ b/franka_bringup/launch/franka.launch.py
+@@ -110,6 +110,9 @@ def generate_robot_nodes(context):
+             'fake_sensor_commands': LaunchConfiguration('fake_sensor_commands').perform(
+                 context
+             ),
++            'mock_calculate_dynamics': LaunchConfiguration('mock_calculate_dynamics').perform(
++                context
++            ),
+         },
+     ).toprettyxml(indent='  ')
+ 
+@@ -210,6 +213,10 @@ def generate_launch_description():
+         DeclareLaunchArgument(
+             'robot_type', default_value='', description='ID of the type of arm used'
+         ),
++        DeclareLaunchArgument(
++            'mock_calculate_dynamics', default_value='false',
++            description='Fake hardware integrates velocity commands (rejects torque controllers)'
++        ),
+         DeclareLaunchArgument(
+             'arm_prefix', default_value='', description='Prefix for arm topics'
+         ),
 diff --git a/franka_bringup/package.xml b/franka_bringup/package.xml
 index aacdd26..cb39969 100644
 --- a/franka_bringup/package.xml
@@ -71,6 +96,28 @@ index aacdd26..cb39969 100644
  
    <export>
      <build_type>ament_cmake</build_type>
+diff --git a/franka_bringup/urdf/franka_arm.urdf.xacro b/franka_bringup/urdf/franka_arm.urdf.xacro
+index bff45eb..31cb7ca 100644
+--- a/franka_bringup/urdf/franka_arm.urdf.xacro
++++ b/franka_bringup/urdf/franka_arm.urdf.xacro
+@@ -19,6 +19,9 @@
+   <xacro:arg name="robot_ip" default=""/>
+   <xacro:arg name="use_fake_hardware" default="false"/>
+   <xacro:arg name="fake_sensor_commands" default="false"/>
++  <!-- armos: true = mock hardware integrates velocity commands (velocity controllers move the fake
++       arm); it then rejects effort-only (torque) controllers, so keep false for crisp. -->
++  <xacro:arg name="mock_calculate_dynamics" default="false"/>
+   <xacro:arg name="is_async" default="false"/>
+   <xacro:arg name="thread_priority" default="50"/>
+ 
+@@ -36,6 +39,7 @@
+         <plugin>mock_components/GenericSystem</plugin>
+         <param name="mock_sensor_commands">$(arg fake_sensor_commands)</param>
+         <param name="state_following_offset">0.0</param>
++        <param name="calculate_dynamics">$(arg mock_calculate_dynamics)</param>
+       </xacro:if>
+       <xacro:unless value="$(arg use_fake_hardware)">
+         <plugin>franka_hardware/FrankaHardwareInterface</plugin>
 diff --git a/franka_desk_api/CMakeLists.txt b/franka_desk_api/CMakeLists.txt
 deleted file mode 100644
 index 9832b93..0000000
@@ -5936,6 +5983,22 @@ index 900b183..c38826a 100644
  };
  
  }  // namespace franka_hardware
+diff --git a/franka_hardware/include/franka_hardware/robot.hpp b/franka_hardware/include/franka_hardware/robot.hpp
+index 07559bc..e57256e 100644
+--- a/franka_hardware/include/franka_hardware/robot.hpp
++++ b/franka_hardware/include/franka_hardware/robot.hpp
+@@ -330,7 +330,10 @@ class Robot {
+   bool cartesian_pose_interface_active_{false};
+ 
+   bool torque_command_rate_limiter_active_{true};
+-  bool velocity_command_rate_limit_active_{false};
++  // armos: on. libfranka's active control applies no rate limiting; this keeps every velocity
++  // command continuous with what the robot last received (dq_d / ddq_d), so a late or lost
++  // packet does not become a joint_motion_generator_acceleration_discontinuity reflex.
++  bool velocity_command_rate_limit_active_{true};
+ 
+   bool cartesian_velocity_command_rate_limit_active_{false};
+   bool cartesian_velocity_low_pass_filter_active_{false};
 diff --git a/franka_hardware/src/franka_action_server.cpp b/franka_hardware/src/franka_action_server.cpp
 index 42d147e..e5107e7 100644
 --- a/franka_hardware/src/franka_action_server.cpp

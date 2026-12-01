@@ -19,6 +19,30 @@ def damped_pinv(J: np.ndarray, lam: float) -> np.ndarray:
     return J.T @ np.linalg.inv(J @ J.T + (lam * lam) * np.eye(m))
 
 
+def dls_joint_velocity(J: np.ndarray, twist: np.ndarray, lam: float, max_joint_vel: float = 0.0,
+                       null_space=None) -> np.ndarray:
+    """Joint velocity for a twist: q_dot = J^T (J J^T + lam^2 I)^-1 twist (+ N z), then scaled down
+    uniformly so that no joint exceeds `max_joint_vel` (keeps the direction; 0 = no limit).
+
+    Args:
+        J: Jacobian (m, n), same frame as `twist`.
+        twist: (m,) desired twist [v; w].
+        lam: Damping factor lambda.
+        max_joint_vel: Per-joint speed limit [rad/s] (<= 0: none).
+        null_space: Optional secondary joint velocity z (n,); only N z = (I - J^+ J) z is added.
+    """
+    J = np.asarray(J, dtype=np.float64)
+    m = J.shape[0]
+    qd = J.T @ np.linalg.solve(J @ J.T + (lam * lam) * np.eye(m), np.asarray(twist, dtype=np.float64))
+    if null_space is not None:
+        z = np.asarray(null_space, dtype=np.float64)
+        qd = qd + (z - np.linalg.pinv(J) @ (J @ z))
+    peak = float(np.max(np.abs(qd))) if qd.size else 0.0
+    if max_joint_vel > 0.0 and peak > max_joint_vel:
+        qd = qd * (max_joint_vel / peak)
+    return qd
+
+
 class DampedLeastSquares:
     """Damped least squares on a fixed-size Jacobian: q_dot = J# v."""
 

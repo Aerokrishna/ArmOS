@@ -27,6 +27,10 @@
 #   6. rviz:=true (or use_rviz in robot_config_file) starts RViz with config/
 #      franka_custom_control.rviz: robot model, all TF frames with names, the measured TCP,
 #      crisp's and the admittance node's target poses, and the admittance (TCP) wrench.
+#   7. Namespaces (namespace:=left, or `namespace` in robot_config_file): everything runs under
+#      /<ns>, including TF: /tf and /tf_static are remapped to /<ns>/tf and /<ns>/tf_static, so two
+#      arms with the same (unprefixed) link names keep separate TF trees. Several arms in one launch:
+#      armos_control/launch/bimanual_dls.launch.py.
 ############################################################################
 
 import os
@@ -34,12 +38,12 @@ import tempfile
 
 import yaml
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction,
-                            RegisterEventHandler)
+from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDescription,
+                            OpaqueFunction, RegisterEventHandler)
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetRemap
 from launch_ros.substitutions import FindPackageShare
 
 CRISP_COMMAND_CONTROLLERS = ['cartesian_controller', 'gravity_compensation',
@@ -104,11 +108,12 @@ def launch_setup(context):
     robot = next(iter(robots.values()))
 
     def robot_arg(name):
-        override = arg(name) if name in ('robot_ip', 'load_gripper', 'use_fake_hardware') else ''
+        override = arg(name) if name in ('robot_ip', 'load_gripper', 'use_fake_hardware',
+                                         'namespace', 'robot_type') else ''
         return override if override else str(robot.get(name, ''))
 
     robot_type = robot_arg('robot_type') or 'fr3'
-    namespace = robot_arg('namespace')
+    namespace = robot_arg('namespace').strip('/')
     load_gripper = robot_arg('load_gripper').lower()
     use_fake_hardware = robot_arg('use_fake_hardware').lower()
 
@@ -137,6 +142,11 @@ def launch_setup(context):
     start = arg('start_controller')
     if start and start not in COMMAND_CONTROLLERS:
         raise RuntimeError(f'start_controller must be one of {COMMAND_CONTROLLERS}')
+    # Fake hardware integrates velocity commands only when asked: it then rejects the crisp
+    # (torque) controllers. auto: on when the velocity controller is the one started.
+    mock_dyn = arg('mock_velocity_dynamics').lower()
+    if mock_dyn in ('', 'auto'):
+        mock_dyn = 'true' if start in OWN_COMMAND_CONTROLLERS else 'false'
     inactive = [c for c in COMMAND_CONTROLLERS if c != start]
 
     def spawner(names, extra=()):
@@ -179,6 +189,7 @@ def launch_setup(context):
                 'fake_sensor_commands': str(robot.get('fake_sensor_commands', 'false')),
                 'joint_state_rate': arg('joint_state_rate'),
                 'controllers_yaml': tmp.name,
+                'mock_calculate_dynamics': mock_dyn,
             }.items(),
         ),
         spawner(['pose_broadcaster']),
@@ -215,7 +226,8 @@ def launch_setup(context):
                        os.path.join(own_share, 'config', 'franka_custom_control.rviz')],
             output='screen',
         ))
-    return nodes
+    # Per-namespace TF (see 7. in the header). With no namespace the remap is a no-op.
+    return [GroupAction([SetRemap('/tf', 'tf'), SetRemap('/tf_static', 'tf_static'), *nodes])]
 
 
 def generate_launch_description():
@@ -227,6 +239,10 @@ def generate_launch_description():
             description='Robot launch config; the first robot entry is used.'),
         DeclareLaunchArgument('robot_ip', default_value='',
                               description='Override robot_ip from robot_config_file.'),
+        DeclareLaunchArgument('namespace', default_value='',
+                              description='Override namespace from robot_config_file (e.g. left).'),
+        DeclareLaunchArgument('robot_type', default_value='',
+                              description='Override robot_type from robot_config_file (fr3).'),
         DeclareLaunchArgument('load_gripper', default_value='',
                               description='Override load_gripper ("true"/"false").'),
         DeclareLaunchArgument('use_fake_hardware', default_value='',
@@ -245,6 +261,10 @@ def generate_launch_description():
                                           'keep the robot defaults). Skipped with fake hardware.'),
         DeclareLaunchArgument('ui', default_value='false',
                               description='Launch the franka_control_ui node.'),
+        DeclareLaunchArgument('mock_velocity_dynamics', default_value='auto',
+                              description='Fake hardware: integrate velocity commands (true/false; '
+                                          'auto: true iff start_controller is joint_velocity_controller). '
+                                          'true rejects the crisp torque controllers.'),
         DeclareLaunchArgument('rviz', default_value='',
                               description='Launch RViz showing the TF frames ("true"/"false"; '
                                           'empty: use_rviz from robot_config_file).'),

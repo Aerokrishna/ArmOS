@@ -26,6 +26,12 @@ RUN apt-get update && xargs -a /tmp/rosdep-apt.txt apt-get install -y --no-insta
 RUN apt-get update && apt-get install -y --no-install-recommends ros-humble-moveit-core ros-humble-moveit-msgs \
     && rm -rf /var/lib/apt/lists/*
 
+# Cyclone DDS instead of Humble's default Fast DDS: Fast DDS here keeps losing service replies when
+# ~30 nodes start at once ("failed to send response ... client will not receive response"), which
+# stalls spawners, set_collision_behavior and controller switches. Selected in compose.yaml.
+RUN apt-get update && apt-get install -y --no-install-recommends ros-humble-rmw-cyclonedds-cpp \
+    && rm -rf /var/lib/apt/lists/*
+
 # Python pins (numpy 1.26.4 etc.) into the system python. --no-deps: a resolve would pull numpy 2.
 COPY requirements-ros-venv.txt constraints.txt /tmp/
 RUN pip3 install --no-cache-dir --no-deps -r /tmp/requirements-ros-venv.txt -c /tmp/constraints.txt

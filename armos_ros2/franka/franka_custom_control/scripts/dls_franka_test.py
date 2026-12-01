@@ -17,6 +17,8 @@ Control law (every 1 / `rate` s):
 then q_dot is scaled down uniformly so no joint exceeds `max_joint_vel`.
 p, R and J come from Pinocchio on the measured joint positions, with the model built from the
 `robot_description` that robot_state_publisher publishes (same URDF as the robot).
+The math (pattern, quintic segments, DLS law, limit checks, Pinocchio model) is armos_core's
+(`trajectory.profiles`, `control.pose_tracking`, `kinematics.pinocchio_arm`); this file is the ROS node.
 
 Safety:
   - refuses to start unless joint_velocity_controller is active (check_controller: true).
@@ -37,13 +39,13 @@ Run (robot up with joint_velocity_controller active, see cartesian_control.launc
   ros2 run franka_custom_control dls_franka_test.py
   ros2 run franka_custom_control dls_franka_test.py --ros-args -p axes:="['z','rz']" \
       -p translation:=0.05 -p frame:=tool
+  ros2 run franka_custom_control dls_franka_test.py --ros-args -r __ns:=/left    # namespaced arm
 """
 
 import math
 import time
 
 import numpy as np
-import pinocchio as pin
 import rclpy
 from controller_manager_msgs.srv import ListControllers
 from rclpy.node import Node
@@ -52,69 +54,11 @@ from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray, String
 
-AXES = {'x': (0, False), 'y': (1, False), 'z': (2, False),
-        'rx': (0, True), 'ry': (1, True), 'rz': (2, True)}
-
-
-def quintic(tau):
-    """Minimum-jerk blend s(tau) and ds/dtau on tau in [0, 1]; zero vel/acc at both ends."""
-    tau = min(max(tau, 0.0), 1.0)
-    s = tau ** 3 * (10.0 - 15.0 * tau + 6.0 * tau * tau)
-    ds = 30.0 * tau * tau * (1.0 - tau) ** 2
-    return s, ds
-
-
-def limit_norm(v, max_norm):
-    n = float(np.linalg.norm(v))
-    return v if n <= max_norm or n < 1e-12 else v * (max_norm / n)
-
-
-class Segment:
-    """Straight-line (position) / geodesic (orientation) move from pose a to pose b in T s."""
-
-    def __init__(self, label, p_a, R_a, p_b, R_b, duration):
-        self.label = label
-        self.p_a, self.R_a = p_a, R_a
-        self.T = duration
-        self.dp = p_b - p_a
-        self.dw = pin.log3(R_b @ R_a.T)          # base-frame rotation vector a -> b
-
-    def reference(self, t):
-        """Desired (p, R, v_ff, w_ff) at time t into the segment."""
-        s, ds = quintic(t / self.T)
-        sdot = ds / self.T
-        p = self.p_a + s * self.dp
-        R = pin.exp3(s * self.dw) @ self.R_a
-        return p, R, sdot * self.dp, sdot * self.dw
-
-
-class ArmModel:
-    """Pinocchio model of the 7 arm joints (gripper joints locked) with the TCP frame."""
-
-    def __init__(self, urdf_xml, joint_names, ee_frame):
-        full = pin.buildModelFromXML(urdf_xml)
-        missing = [n for n in joint_names if not full.existJointName(n)]
-        if missing:
-            raise RuntimeError(f'URDF has no joints {missing}')
-        lock = [full.getJointId(n) for n in full.names[1:] if n not in joint_names]
-        self.model = pin.buildReducedModel(full, lock, pin.neutral(full)) if lock else full
-        if list(self.model.names[1:]) != list(joint_names):
-            raise RuntimeError(f'unexpected joint order {list(self.model.names[1:])}')
-        if not self.model.existFrame(ee_frame):
-            raise RuntimeError(f'URDF has no frame {ee_frame!r}')
-        self.data = self.model.createData()
-        self.fid = self.model.getFrameId(ee_frame)
-        self.q_lo = self.model.lowerPositionLimit.copy()
-        self.q_hi = self.model.upperPositionLimit.copy()
-
-    def fk_jacobian(self, q):
-        """TCP position, rotation and Jacobian (6x7, LOCAL_WORLD_ALIGNED) in the base frame."""
-        m, d = self.model, self.data
-        pin.computeJointJacobians(m, d, q)       # runs forward kinematics too
-        pin.updateFramePlacements(m, d)
-        T = d.oMf[self.fid]
-        J = pin.getFrameJacobian(m, d, self.fid, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
-        return T.translation.copy(), T.rotation.copy(), J
+from armos_core.control.pose_tracking import (PoseTracker, PoseTrackingCfg, joint_limit_distance,
+                                              joint_limit_violation)
+from armos_core.kinematics.pinocchio_arm import PinocchioArm
+from armos_core.math.so3 import rot_to_rotvec
+from armos_core.trajectory.profiles import AXES, axis_pattern
 
 
 class DlsFrankaTest(Node):
@@ -156,6 +100,9 @@ class DlsFrankaTest(Node):
         self.q = None
         self.q_stamp = 0.0
         self.arm = None
+        self.tracker = PoseTracker(PoseTrackingCfg(
+            kp_pos=self.kp_pos, kp_rot=self.kp_rot, max_lin_vel=self.max_lin_vel,
+            max_ang_vel=self.max_ang_vel, damping=self.damping, max_joint_vel=self.max_joint_vel))
         self.segments = []
         self.done = False
         self.result = 'not started'
@@ -211,43 +158,18 @@ class DlsFrankaTest(Node):
 
     def _build_plan(self, p0, R0):
         """start -> +d -> start -> -d -> start per axis, with holds at each end."""
-        segs = []
-        for name in self.axes:
-            k, is_rot = AXES[name]
-            axis = np.eye(3)[k] if self.frame == 'base' else R0[:, k]
-            for sign in (+1.0, -1.0):
-                if is_rot:
-                    p_b, R_b = p0, pin.exp3(sign * self.rotation * axis) @ R0
-                    tag = f'{name} {sign * math.degrees(self.rotation):+.0f} deg'
-                else:
-                    p_b, R_b = p0 + sign * self.translation * axis, R0
-                    tag = f'{name} {sign * self.translation * 100:+.0f} cm'
-                segs += [Segment(f'{tag}: go', p0, R0, p_b, R_b, self.move_time),
-                         Segment(f'{tag}: hold', p_b, R_b, p_b, R_b, self.hold_time),
-                         Segment(f'{tag}: return', p_b, R_b, p0, R0, self.move_time),
-                         Segment(f'{tag}: hold start', p0, R0, p0, R0, self.hold_time)]
-        return segs
+        return axis_pattern(p0, R0, self.axes, self.frame, self.translation, self.rotation,
+                            self.move_time, self.hold_time)
 
     def _qdot(self, q, p_d, R_d, v_ff, w_ff):
         """DLS joint velocity, plus position / rotation error [m], [rad]."""
         p, R, J = self.arm.fk_jacobian(q)
-        e_p = p_d - p
-        e_r = pin.log3(R_d @ R.T)
-        v = limit_norm(v_ff + self.kp_pos * e_p, self.max_lin_vel)
-        w = limit_norm(w_ff + self.kp_rot * e_r, self.max_ang_vel)
-        twist = np.concatenate((v, w))
-        qd = J.T @ np.linalg.solve(J @ J.T + self.damping ** 2 * np.eye(6), twist)
-        peak = float(np.max(np.abs(qd)))
-        if peak > self.max_joint_vel:
-            qd *= self.max_joint_vel / peak
-        return qd, float(np.linalg.norm(e_p)), float(np.linalg.norm(e_r))
+        return self.tracker.command(q, p, R, J, p_d, R_d, v_ff, w_ff)
 
     def _limit_violation(self, q, qd):
         """Name of a joint inside its limit margin and still moving towards the limit, or None."""
-        lo = (q < self.arm.q_lo + self.joint_limit_margin) & (qd < 0.0)
-        hi = (q > self.arm.q_hi - self.joint_limit_margin) & (qd > 0.0)
-        bad = np.flatnonzero(lo | hi)
-        return None if bad.size == 0 else self.joint_names[int(bad[0])]
+        j = joint_limit_violation(q, qd, self.arm.q_lo, self.arm.q_hi, self.joint_limit_margin)
+        return None if j is None else self.joint_names[j]
 
     def _preflight(self, q0):
         """Run the pattern on the model with perfect velocity tracking; raise if it is unsafe."""
@@ -265,8 +187,7 @@ class DlsFrankaTest(Node):
                                        f'"{seg.label}". Move the arm to a more central pose '
                                        f'or reduce translation / rotation_deg.')
                 q = q + qd * dt
-                min_margin = min(min_margin,
-                                 float(np.min(np.minimum(q - self.arm.q_lo, self.arm.q_hi - q))))
+                min_margin = min(min_margin, joint_limit_distance(q, self.arm.q_lo, self.arm.q_hi))
         if max_ep > 0.5 * self.max_pos_error or max_er > 0.5 * self.max_rot_error:
             raise RuntimeError(f'preflight: tracking error {max_ep * 1000:.1f} mm / '
                                f'{math.degrees(max_er):.1f} deg even on the model (joint '
@@ -284,7 +205,7 @@ class DlsFrankaTest(Node):
         if ee in ('', 'auto'):
             ee = f'{self.arm_id}_hand_tcp' if f'"{self.arm_id}_hand_tcp"' in self.urdf \
                 else f'{self.arm_id}_link8'
-        self.arm = ArmModel(self.urdf, self.joint_names, ee)
+        self.arm = PinocchioArm.from_urdf_xml(self.urdf, self.joint_names, ee)
         if self.check_controller:
             self._check_controller_active()
 
@@ -305,7 +226,7 @@ class DlsFrankaTest(Node):
         # The arm may have drifted while we waited: re-anchor if it moved noticeably.
         self._spin_until(lambda: time.monotonic() - self.q_stamp < 0.05, 2.0, 'fresh joint states')
         p1, R1, _ = self.arm.fk_jacobian(self.q)
-        if np.linalg.norm(p1 - p0) > 0.002 or np.linalg.norm(pin.log3(R1 @ R0.T)) > 0.01:
+        if np.linalg.norm(p1 - p0) > 0.002 or np.linalg.norm(rot_to_rotvec(R1 @ R0.T)) > 0.01:
             raise RuntimeError('the arm moved since the plan was made; run the test again')
 
         self.seg_i = 0

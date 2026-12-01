@@ -26,5 +26,7 @@ services:
       PYTHONPATH: ${HOME}/armos_ws/armos_core   # armos_core from source; no pip -e needed
       DISPLAY: ${DISPLAY:-:0}
       ROS_DOMAIN_ID: "7"
+      RMW_IMPLEMENTATION: rmw_cyclonedds_cpp   # see Dockerfile: Fast DDS lost service replies
+      ROS_LOCALHOST_ONLY: "1"                  # all nodes run on this machine; no DDS on the lab LAN
     stdin_open: true
     tty: true

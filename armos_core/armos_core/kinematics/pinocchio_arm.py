@@ -25,13 +25,37 @@ class PinocchioArm:
         frame_id: Id of the EE frame.
     """
 
-    def __init__(self, model, frame_name: str, ndof: int) -> None:
+    def __init__(self, model, frame_name: str, ndof: int, point_frames=()) -> None:
+        if not model.existFrame(frame_name):
+            raise ValueError(f"model has no frame {frame_name!r}")
         self.model = model
         self.data = model.createData()
         self.ndof = ndof
         self.frame_name = frame_name
         self.frame_id = model.getFrameId(frame_name)
         self._q_pin = pin.neutral(model)
+        self.q_lo = model.lowerPositionLimit[:ndof].copy()
+        self.q_hi = model.upperPositionLimit[:ndof].copy()
+        missing = [f for f in point_frames if not model.existFrame(f)]
+        if missing:
+            raise ValueError(f"model has no frames {missing}")
+        self.point_frames = list(point_frames)
+        self._point_ids = [model.getFrameId(f) for f in self.point_frames]
+
+    @classmethod
+    def from_urdf_xml(cls, urdf_xml: str, joint_names, frame_name: str, point_frames=()) -> "PinocchioArm":
+        """Arm model from a URDF string, reduced to `joint_names` (in this order); every other joint
+        (e.g. gripper fingers) is locked at its neutral position."""
+        full = pin.buildModelFromXML(urdf_xml)
+        joint_names = list(joint_names)
+        missing = [n for n in joint_names if not full.existJointName(n)]
+        if missing:
+            raise ValueError(f"URDF has no joints {missing}")
+        lock = [full.getJointId(n) for n in full.names[1:] if n not in joint_names]
+        model = pin.buildReducedModel(full, lock, pin.neutral(full)) if lock else full
+        if list(model.names[1:]) != joint_names:
+            raise ValueError(f"unexpected joint order {list(model.names[1:])}")
+        return cls(model, frame_name, len(joint_names), point_frames)
 
     # ------------------------------------------------------------------ queries
     def update(self, q: np.ndarray) -> None:
@@ -52,6 +76,19 @@ class PinocchioArm:
             self.model, self.data, self.frame_id, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED
         )
         return J[:, : self.ndof]
+
+    def fk_jacobian(self, q: np.ndarray):
+        """(p (3,), R (3, 3), J (6, ndof) LOCAL_WORLD_ALIGNED) of the EE frame in the arm base."""
+        self.update(q)
+        T = self.data.oMf[self.frame_id]
+        return T.translation.copy(), T.rotation.copy(), self.jacobian().copy()
+
+    def points(self, q: np.ndarray) -> np.ndarray:
+        """Origins of `point_frames` in the arm base, (N, 3) (e.g. clearance-sphere centers)."""
+        self._q_pin[: self.ndof] = q
+        pin.forwardKinematics(self.model, self.data, self._q_pin)
+        pin.updateFramePlacements(self.model, self.data)
+        return np.array([self.data.oMf[i].translation for i in self._point_ids]).reshape(-1, 3)
 
     def manipulability(self) -> float:
         """Yoshikawa manipulability of the translational Jacobian."""

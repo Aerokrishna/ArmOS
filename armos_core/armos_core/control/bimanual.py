@@ -15,6 +15,15 @@ acceleration limit from rest, cruises at the velocity limit and brakes to land o
 (w_i <= sqrt(2 a_i (1 - phi_i)), in its discrete form). This gives a trapezoidal profile in phase. Velocity and acceleration
 limits in Cartesian space become phase limits per arm: w_max = min(v_max / |dp|, w_max / |dtheta|).
 
+Error-aware phase rate (optional, `set_tracking_errors`): each arm's tracking error scales its rate
+cap by g_i = clip((e_stop - e_i) / (e_stop - e_slow), 0, 1), per position and rotation (the smaller
+wins). In temporal mode all arms share min_i g_i, so when one arm lags (blocked, pushed, near a
+limit) both slow together and hold when it passes e_stop. The rate follows the lowered cap at the
+acceleration limit, so the targets stay smooth.
+
+Feedforward: `twists()` returns each arm's target twist phi_dot_i [dp_i; dtheta_i] (world frame) for a
+velocity-resolved tracker.
+
 Modes:
     "independent": k = 0, each arm with its own phase limits. Every arm moves as fast as its limits
         allow, and the arms arrive at different times.
@@ -64,6 +73,9 @@ class BimanualCfg:
         object_mask: Initial object axis selection [x, y, z, rx, ry, rz] (1 = pose, 0 = force), applied
             on `engage_object`. All pose by default: the object holds still until axes are switched to
             force mode.
+        slow_pos_error, stop_pos_error: Error-aware rate (see module docstring) [m]: full speed below
+            slow, hold at or above stop.
+        slow_rot_error, stop_rot_error: The same for the rotation error [rad].
     """
 
     mode: str = "independent"
@@ -74,6 +86,10 @@ class BimanualCfg:
     max_ang_acc: float = 1.0
     object_admittance: HybridAdmittanceCfg = field(default_factory=HybridAdmittanceCfg)
     object_mask: tuple = (1, 1, 1, 1, 1, 1)
+    slow_pos_error: float = 0.01
+    stop_pos_error: float = 0.03
+    slow_rot_error: float = 0.05
+    stop_rot_error: float = 0.15
 
     def __post_init__(self):
         if self.mode not in MODES:
@@ -82,6 +98,9 @@ class BimanualCfg:
             raise ValueError("coupling must be >= 0")
         if min(self.max_lin_vel, self.max_ang_vel, self.max_lin_acc, self.max_ang_acc) <= 0.0:
             raise ValueError("velocity and acceleration limits must be positive")
+        if not (0.0 <= self.slow_pos_error < self.stop_pos_error
+                and 0.0 <= self.slow_rot_error < self.stop_rot_error):
+            raise ValueError("need 0 <= slow_*_error < stop_*_error")
 
 
 def _phase_limit(lin_limit: float, ang_limit: float, dist: float, angle: float) -> float:
@@ -117,6 +136,8 @@ class BimanualSync:
         self._w_max = np.zeros(n_arms)
         self._a_max = np.zeros(n_arms)
         self._moving = np.zeros(n_arms, dtype=bool)
+        self.phase_dot = np.zeros(n_arms)   # last applied phase rate (with coupling and scaling)
+        self.speed_scale = np.ones(n_arms)  # error-aware cap scale g_i in [0, 1]
         self._initialized = False
         # spatial mode
         self.object_law = HybridAdmittance(self.cfg.object_admittance)
@@ -159,8 +180,31 @@ class BimanualSync:
         self._dtheta[:] = 0.0
         self.phase[:] = 1.0
         self.rate[:] = 0.0
+        self.phase_dot[:] = 0.0
+        self.speed_scale[:] = 1.0
         self._moving[:] = False
         self._initialized = True
+
+    def twists(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Target twists [(v (3,), w (3,)), ...] of the last `step` (independent / temporal), world
+        frame: phi_dot_i * (dp_i, dtheta_i). Zero when holding."""
+        return [(self.phase_dot[i] * self._dp[i], self.phase_dot[i] * self._dtheta[i])
+                for i in range(self.n)]
+
+    def set_tracking_errors(self, pos_errors, rot_errors=None) -> np.ndarray:
+        """Error-aware phase rate: per-arm tracking errors |e_p| [m] (and |e_r| [rad]) of the last
+        tick. Sets and returns the cap scale g (n,); temporal mode applies min(g) to every arm."""
+        c = self.cfg
+        ep = np.asarray(pos_errors, dtype=float).reshape(self.n)
+        g = np.clip((c.stop_pos_error - ep) / (c.stop_pos_error - c.slow_pos_error), 0.0, 1.0)
+        if rot_errors is not None:
+            er = np.asarray(rot_errors, dtype=float).reshape(self.n)
+            g = np.minimum(g, np.clip((c.stop_rot_error - er) / (c.stop_rot_error - c.slow_rot_error),
+                                      0.0, 1.0))
+        if c.mode == "temporal":
+            g[:] = g.min()
+        self.speed_scale = g
+        return g.copy()
 
     def poses(self) -> list[tuple[np.ndarray, np.ndarray]]:
         """Current commanded poses [(p (3,), R (3, 3)), ...]."""
@@ -214,6 +258,7 @@ class BimanualSync:
         self._moving = moving
         self.phase = np.where(moving, 0.0, 1.0)
         self.rate[:] = 0.0
+        self.phase_dot[:] = 0.0
 
     # ------------------------------------------------------------------ step
     def step(self, dt: float, ee_wrenches=None, ee_poses=None) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -233,11 +278,14 @@ class BimanualSync:
         active = phi < 1.0
 
         # own rate: accelerate from rest, cruise, brake to land on phi = 1 at rest. Discrete braking
-        # bound: the largest w that still stops within the remaining phase at a_max per step.
+        # bound: the largest w that still stops within the remaining phase at a_max per step. The
+        # cruise cap is scaled by the error-aware g, which the rate follows at a_max (both ways).
         a_half = 0.5 * self._a_max * dt
         brake = np.sqrt(a_half ** 2 + 2.0 * self._a_max * np.maximum(1.0 - phi, 0.0)) - a_half
-        rate = np.minimum(np.minimum(self.rate + self._a_max * dt, self._w_max), brake)
-        self.rate = np.where(active, rate, 0.0)
+        cap = self._w_max * self.speed_scale
+        da = self._a_max * dt
+        rate = np.minimum(np.clip(cap, self.rate - da, self.rate + da), brake)
+        self.rate = np.where(active, np.maximum(rate, 0.0), 0.0)
 
         # first-order coupling on the phases at step k (explicit Euler)
         k = self.cfg.coupling if self.cfg.mode == "temporal" else 0.0
@@ -245,7 +293,9 @@ class BimanualSync:
         coupling = np.where(m, k * (phi[m].sum() - m.sum() * phi), 0.0)   # k * sum_j (phi_j - phi_i)
         phi_dot = np.clip(self.rate + coupling, 0.0, self._w_max)
         phi_dot = np.where(active, phi_dot, 0.0)
-        self.phase = np.minimum(phi + dt * phi_dot, 1.0)
+        new_phase = np.minimum(phi + dt * phi_dot, 1.0)
+        self.phase_dot = (new_phase - phi) / dt        # what was applied (the last step lands on 1)
+        self.phase = new_phase
         self.rate[self.phase >= 1.0] = 0.0
         return self.poses()
 

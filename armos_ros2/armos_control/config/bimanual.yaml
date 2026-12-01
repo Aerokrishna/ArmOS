@@ -1,0 +1,64 @@
+# Two FR3 arms on one machine: the single place that says which robot is which arm, its
+# namespace, its base pose in the shared world frame, and the bimanual DLS settings.
+# Read by launch/bimanual_dls.launch.py (brings up both arms) and the bimanual_dls_test node.
+#
+# World frame = the left arm's base. base_xyz / base_rpy: pose of each arm's base in world
+# [m, rad], rpy = URDF convention (R = Rz(yaw) Ry(pitch) Rx(roll)).
+
+arms:
+  left:
+    namespace: left
+    robot_ip: 192.168.1.17        # robot A (system 5.10.0), Thor RJ45
+    robot_type: fr3
+    load_gripper: true
+    base_xyz: [0.0, 0.0, 0.0]
+    base_rpy: [0.0, 0.0, 0.0]
+  right:
+    namespace: right
+    robot_ip: 192.168.1.14        # robot B (system 5.9.1), USB adapter
+    robot_type: fr3
+    load_gripper: true
+    # Touch calibration 2026-11-30 (bimanual_calibrate, yaw fit, 3 desk points 15.6 cm apart):
+    # RMS 3.55 mm (translation-only 3.65 mm). Yaw 0.58 deg is within the +-1 deg the point spread
+    # resolves: redo with points >= 40 cm apart before rigid two-arm (spatial) work with an object.
+    base_xyz: [0.02251, -0.62927, 0.00255]
+    base_rpy: [0.0, 0.0, 0.01008]
+
+controller: joint_velocity_controller   # per arm: <ns>/<controller>/commands
+rate: 200.0                             # control tick [Hz]
+hold_time: 1.0                          # pause after each leg [s]
+
+safety:
+  max_state_age: 0.05         # [s] newest joint state older than this on either arm -> stop both
+  max_state_skew: 0.02        # [s] |stamp_left - stamp_right| above this -> stop both
+  max_pos_error: 0.03         # [m] tracking error on either arm -> stop both
+  max_rot_error_deg: 8.0
+  joint_limit_margin: 0.05    # [rad]
+  min_clearance: 0.15         # [m] between the arms' clearance spheres
+  sphere_radius: 0.08         # [m] one sphere on each of these frames (fr3 -> robot_type):
+  clearance_frames: [fr3_link3, fr3_link4, fr3_link5, fr3_link6, fr3_link7, fr3_link8]
+  controller_check_period: 0.5   # [s] both controllers must stay active
+
+tracking:                     # per-arm DLS (same law as dls_franka_test)
+  kp_pos: 2.0
+  kp_rot: 2.0
+  max_lin_vel: 0.15
+  max_ang_vel: 0.6
+  damping: 0.05
+  max_joint_vel: 0.6
+  joint_limit_gain: 0.0       # null-space pull to mid-range (0 = off)
+
+sync:                         # path limits, temporal coupling, error-aware phase rate
+  coupling: 5.0               # [1/s]
+  max_lin_vel: 0.03           # [m/s]  slow on purpose for the first real tests
+  max_ang_vel: 0.2            # [rad/s]
+  max_lin_acc: 0.05           # [m/s^2]
+  max_ang_acc: 0.3            # [rad/s^2]
+  error_feedback: true        # a lagging arm slows (temporal: both arms)
+  slow_pos_error: 0.008       # [m]  full speed below
+  stop_pos_error: 0.02        # [m]  phase holds at/above (below the max_pos_error abort)
+  slow_rot_error_deg: 2.0
+  stop_rot_error_deg: 5.0
+
+spatial:
+  relative_gain: 1.0          # [1/s] EE-to-EE relative-pose correction (0 = off)
